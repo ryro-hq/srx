@@ -1,0 +1,21 @@
+inputs { catalog = "modules:recipes"; }
+
+pub struct Selection { version: PackagePinText; variant: PackagePinText; system: PackagePinText; }
+
+pub fn select(request: Selection) -> PackageRef<catalog::contract::Settings> {
+    package_ref(recipe_ref(fn() -> Recipe { Recipe {
+        package = Package { id = "fixture-hello"; dependencies = []; };
+        acquisition = Option::Some(Acquisition {
+            sources = [source_request("https://example.test/hello-1.0.0.tar.gz", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1024)];
+        });
+        build = Option::Some(Build {
+            profile = BuildProfile::HostBootstrap; source_directory = "hello";
+            timeout_seconds = 30; source_format = BuildSourceFormat::Raw; produces = ["out"];
+            steps = [BuildStep::Write(BuildFile { path = BuildPath::Output("out", "bin/hello"); text = build_text("fixture"); })];
+        });
+        commands = [Command { name = "hello"; output = "out"; path = "bin/hello"; }];
+    } }), request.version, request.variant, request.system, "contract-pin",
+    fn(settings: catalog::contract::Settings) -> ConfigText { ConfigText("") })
+}
+
+pub let hello = package_recipe(select({ version = "1.0.0"; variant = "default"; system = "linux-x86_64-gnu"; }));

@@ -490,7 +490,7 @@ pub fn realize_selected_build(
     )?;
     let context = RealizeContext::new(options);
     if let Some(artifact) = selection.select(&reference)?
-        && let Some(imported) = artifact.import(context.store()?, cancellation)?
+        && let Some(imported) = artifact.import(context.store()?, options.offline, cancellation)?
     {
         let output = imported
             .admitted

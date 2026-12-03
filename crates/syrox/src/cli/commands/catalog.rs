@@ -18,6 +18,22 @@ pub(crate) enum Command {
         /// Descriptor must be written beside the bundles it authorizes.
         #[arg(long)]
         output: PathBuf,
+        /// Export the verified objects and manifests to a new local or HTTPS cache directory.
+        #[arg(long)]
+        cache_output: Option<PathBuf>,
+    },
+    /// Sign an authorized artifact descriptor with a reviewed Ed25519 key.
+    SignArtifacts {
+        descriptor: PathBuf,
+        /// Unencrypted Ed25519 PKCS#8 PEM file, or "-" to read it from stdin.
+        #[arg(long)]
+        key_file: PathBuf,
+        /// The reviewed 32-byte raw public key in lowercase hex.
+        #[arg(long)]
+        public_key: syrox_engine::store::ContentDigest,
+        /// Write a new detached signature to this path.
+        #[arg(long)]
+        output: PathBuf,
     },
     /// Generate only release data, retaining shared selectors and construction.
     Generate {

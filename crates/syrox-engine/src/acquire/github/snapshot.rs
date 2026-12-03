@@ -380,7 +380,7 @@ impl GithubSession {
                 url,
                 maximum_bytes,
                 policy: self.configuration.transport,
-                test_certificate: None,
+                custom_roots: None,
                 accept,
                 hosts: Some(&["api.github.com", "codeload.github.com"]),
                 redirect_origins: None,

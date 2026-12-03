@@ -7,6 +7,9 @@ use crate::{
 };
 use std::fs;
 
+mod cache;
+mod publisher;
+
 const RECIPE: &str = r#"
 fn recipe(message: BuildLiteral) -> Recipe { Recipe {
     package = Package { id = "same-public-label"; dependencies = []; };
@@ -352,7 +355,7 @@ fn shared_output_can_use_another_authorized_bundle_on_a_miss_but_not_corruption(
         .unwrap();
     assert!(
         selected
-            .import(&store, &Cancellation::default())
+            .import(&store, true, &Cancellation::default())
             .unwrap()
             .is_some()
     );
@@ -363,7 +366,7 @@ fn shared_output_can_use_another_authorized_bundle_on_a_miss_but_not_corruption(
     .unwrap();
     let other = Store::initialize(&fixture.temp.path().join("empty")).unwrap();
     assert!(matches!(
-        selected.import(&other, &Cancellation::default()),
+        selected.import(&other, true, &Cancellation::default()),
         Err(ArtifactError::Invalid(_))
     ));
 }
@@ -457,6 +460,45 @@ pub fn select(request: Selection) -> PackageRef<catalog::contract::Settings> {{
         descriptor.entries[0].recipe_sha256,
         entry.recipe_sha256
     );
+    let cache = fixture.temp.path().join("cache");
+    let export = |output: &Path| {
+        authorize_artifacts_for_cache(
+            &catalog_path,
+            &release_path,
+            fixture.temp.path(),
+            &checks(),
+            &Cancellation::default(),
+            output,
+        )
+    };
+    assert_eq!(
+        export(&cache).unwrap().encode().unwrap(),
+        descriptor.encode().unwrap()
+    );
+    let manifest = fs::read(
+        cache
+            .join("results/sha256")
+            .join(&entry.manifest_sha256),
+    )
+    .unwrap();
+    assert_eq!(manifest, entry.manifest.encode().unwrap());
+    let object = fs::read(
+        cache
+            .join("objects/sha256")
+            .join(app.artifact.to_string()),
+    )
+    .unwrap();
+    assert_eq!(ContentDigest::sha256(&object), app.artifact);
+    assert!(export(&cache).is_err());
+    assert_eq!(
+        fs::read(
+            cache
+                .join("results/sha256")
+                .join(&entry.manifest_sha256)
+        )
+        .unwrap(),
+        manifest
+    );
     release["packages"][0]["native_execution"] = false.into();
     fs::write(
         &release_path,
@@ -466,6 +508,9 @@ pub fn select(request: Selection) -> PackageRef<catalog::contract::Settings> {{
     assert!(
         matches!(authorize(),Err(ArtifactError::Invalid(message)) if message.contains("successful qualification"))
     );
+    let refused = fixture.temp.path().join("refused");
+    assert!(export(&refused).is_err());
+    assert!(!refused.exists());
     release["packages"][0]["native_execution"] = true.into();
     fs::write(
         &release_path,

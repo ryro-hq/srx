@@ -15,6 +15,49 @@ pub fn authorize_artifacts(
     checks: &CheckConfiguration,
     cancellation: &Cancellation,
 ) -> Result<ArtifactDescriptor, ArtifactError> {
+    authorize(
+        catalog_path,
+        release_path,
+        evidence,
+        checks,
+        cancellation,
+        None,
+    )
+}
+
+/// Authorize the same qualified bundles and export their exact HTTPS cache layout.
+/// The cache directory must not exist; it is published only after the full inventory verifies.
+pub fn authorize_artifacts_for_cache(
+    catalog_path: &Path,
+    release_path: &Path,
+    evidence: &Path,
+    checks: &CheckConfiguration,
+    cancellation: &Cancellation,
+    cache_output: &Path,
+) -> Result<ArtifactDescriptor, ArtifactError> {
+    let mut export = export::CacheExport::new(cache_output)?;
+    let descriptor = authorize(
+        catalog_path,
+        release_path,
+        evidence,
+        checks,
+        cancellation,
+        Some(&mut export),
+    )?;
+    descriptor.encode()?;
+    check(cancellation)?;
+    export.publish()?;
+    Ok(descriptor)
+}
+
+fn authorize(
+    catalog_path: &Path,
+    release_path: &Path,
+    evidence: &Path,
+    checks: &CheckConfiguration,
+    cancellation: &Cancellation,
+    mut export: Option<&mut export::CacheExport>,
+) -> Result<ArtifactDescriptor, ArtifactError> {
     check(cancellation)?;
     let catalog = Catalog::load(catalog_path)?;
     let lock_bytes = read_file(
@@ -227,6 +270,14 @@ pub fn authorize_artifacts(
             || text("artifact")? != application.artifact.to_string()
         {
             return Err(invalid("qualification output changed"));
+        }
+        if let Some(export) = export.as_deref_mut() {
+            export.add(
+                &receiver,
+                &manifest,
+                pin(&manifest_sha256)?,
+                cancellation,
+            )?;
         }
         entries.push(ArtifactEntry {
             locked,

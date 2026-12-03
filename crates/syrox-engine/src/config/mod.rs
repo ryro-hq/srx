@@ -14,6 +14,7 @@ use crate::store::ContentDigest;
 mod artifacts;
 mod managed;
 mod system_build;
+pub(crate) use artifacts::ArtifactPublisher;
 pub use artifacts::{ArtifactConfiguration, ArtifactPolicy};
 pub(crate) mod secrets;
 pub use managed::ManagedBuildConfiguration;

@@ -1,4 +1,4 @@
-//! Explicitly pinned local artifact authority, independent of mutable indexes.
+//! Local artifact authority from a descriptor pin or an accepted publisher.
 //! Recipe origin and the complete selected program must match before import.
 use crate::{
     cancellation::Cancellation,
@@ -18,8 +18,12 @@ use std::{
 use syrox_encoding::formats;
 
 mod authorize;
+mod cache;
+mod export;
+mod publisher;
 mod selection;
-pub use authorize::authorize_artifacts;
+pub use authorize::{authorize_artifacts, authorize_artifacts_for_cache};
+pub use publisher::sign_artifacts;
 pub(crate) use selection::ArtifactSelection;
 #[cfg(test)]
 mod tests;
@@ -32,6 +36,13 @@ pub enum ArtifactError {
     Invalid(String),
     #[error("required authorized artifact is unavailable for {0}")]
     Missing(String),
+    #[error("artifact publisher is not trusted: {0}")]
+    Untrusted(&'static str),
+    #[error("HTTPS artifact cache refused {digest}: {reason}")]
+    Remote {
+        digest: ContentDigest,
+        reason: String,
+    },
     #[error("artifact operation cancelled")]
     Cancelled,
     #[error(transparent)]

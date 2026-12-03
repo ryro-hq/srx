@@ -141,6 +141,8 @@ fn suite(name: &str) -> Result {
                     "--test",
                     "cli",
                     "--test",
+                    "artifact_cache",
+                    "--test",
                     "diagnostics",
                     "--test",
                     "public_bindings",

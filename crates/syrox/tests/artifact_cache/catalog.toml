@@ -1,0 +1,28 @@
+schema = 1
+
+[defaults]
+hello = "1.0.0"
+
+[[channels]]
+name = "hello"
+releases = "https://example.test/releases"
+origin = "https://example.test/"
+archive_prefix = "hello-"
+archive_suffix = ".tar.gz"
+release_policy = "numeric"
+
+[[packages]]
+name = "hello"
+version = "1.0.0"
+variant = "default"
+system = "linux-x86_64-gnu"
+source_url = "https://example.test/hello-1.0.0.tar.gz"
+source_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+source_maximum_bytes = 1024
+recipe = "main.srx"
+factory = "select"
+export = "hello"
+source = "main.srx"
+contract = "recipes/contract.srx"
+contract_type = "Settings"
+toolchain = "toolchain.toml"
