@@ -480,6 +480,14 @@
     "reason": "inventories the host /usr before rejecting the intentionally invalid local archive"
   },
   {
+    "package": "syrox",
+    "target": "lsp",
+    "name": "catalog::catalog_authoring_uses_the_selected_settings_contract",
+    "category": "external",
+    "group": "authoring",
+    "reason": "tests/authoring.sh --lsp supplies a disposable locked catalog checkout and SRX_AUTHORING_PROJECT/SRX_AUTHORING_BINARY in the quality job"
+  },
+  {
     "package": "syrox-engine",
     "target": "lib",
     "name": "platform::linux::fd::persisted_namespace::tests::parent::launcher_entry",

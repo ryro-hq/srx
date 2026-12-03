@@ -1,0 +1,22 @@
+pub fn make() -> Recipe {
+    Recipe {
+        package = Package {
+            id = "greeting";
+            dependencies = [];
+        };
+        acquisition = Option::Some(Acquisition {
+                sources = [source_request(
+                        "project:assets/message.txt",
+                        "7bdb677c23d8f0710799fb8bc48437a75dd24e324b3802d56bedfb484e17d0e2",
+                        1024
+                    )];
+            });
+        build = Option::Some(Build {
+                profile = BuildProfile::HostBootstrap;
+                source_directory = "greeting";
+                source_format = BuildSourceFormat::Raw;
+                timeout_seconds = 30;
+                steps = [BuildStep::Copy(BuildPath::Source, BuildPath::Output("out", "message.txt"))];
+            });
+    }
+}

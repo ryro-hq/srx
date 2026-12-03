@@ -24,6 +24,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TARGET_DIR: ${{ github.workspace }}/target/cargo
   RUST_BACKTRACE: '1'
+  AUTHORING_CATALOG: fa061bf30399571661f9cf52601707dad9d554a2
 
 jobs:
   changes:
@@ -97,6 +98,20 @@ jobs:
         run: |
           chmod 700 "$SRX"
           cargo xtask check
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.changes.outputs.heavy == 'true'
+        with:
+          repository: ryro-hq/srx-pkgs
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/main' || env.AUTHORING_CATALOG }}
+          path: target/authoring-catalog
+          persist-credentials: false
+      - name: Check authoring projects against the catalog
+        if: needs.changes.outputs.heavy == 'true'
+        env:
+          SRX: ${{ github.workspace }}/target/ci-candidates/srx
+        run: |
+          shellcheck tests/authoring.sh
+          bash tests/authoring.sh target/authoring-catalog --lsp
       - name: Rustdoc and examples
         env:
           RUSTDOCFLAGS: -D warnings
@@ -135,6 +150,80 @@ jobs:
           save-cache: 'false'
       - name: Language and CLI tests
         run: cargo xtask test --suite portable
+
+  editor-compatibility:
+    needs: [changes, build]
+    if: needs.changes.outputs.heavy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ryro-hq/srx-vscode
+          ref: 8578a98545b9b6d4e2dbe98b43e710cfd2ba676c
+          path: target/editor-clients/srx-vscode
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ryro-hq/srx.nvim
+          ref: b1f26f5628b5a7ce6aefb53d828c99c18f19d94c
+          path: target/editor-clients/srx.nvim
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ryro-hq/srx-opencode
+          ref: 2c0b2e95a7d2c712fb6712871736cbc56fd937a7
+          path: target/editor-clients/srx-opencode
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ryro-hq/srx-pkgs
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/main' || env.AUTHORING_CATALOG }}
+          path: target/authoring-catalog
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '26.10.0'
+          package-manager-cache: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-tests
+          save-cache: 'false'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-x86_64-unknown-linux-gnu
+          path: target/ci-candidates
+      - name: Install editor hosts and the pinned extension dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2t64 libgtk-3-0t64 libnss3 libxkbfile1 libxss1 xauth xvfb
+          shellcheck tests/editor-compat/install-hosts.sh
+          bash tests/editor-compat/install-hosts.sh "$RUNNER_TEMP/srx-editor-hosts"
+          npm ci --ignore-scripts --prefix target/editor-clients/srx-vscode
+      - name: Run local and catalog scenarios in all three clients
+        run: |
+          hosts="$RUNNER_TEMP/srx-editor-hosts"
+          export PATH="$hosts/nvim-linux-x86_64/bin:$PATH"
+          export VSCODE_TEST_EXECUTABLE="$hosts/VSCode-linux-x64/code"
+          export OPENCODE_BIN="$hosts/opencode/opencode"
+          chmod 700 target/ci-candidates/srx
+          clients="$PWD/target/editor-clients"
+          args=(--binary "$PWD/target/ci-candidates/srx" --vscode "$clients/srx-vscode"
+                --neovim "$clients/srx.nvim" --opencode "$clients/srx-opencode" --hosts)
+          xvfb-run -a cargo run --locked -p syrox --no-default-features --example check_editors -- "${args[@]}"
+          xvfb-run -a cargo run --locked -p syrox --no-default-features --example check_editors -- "${args[@]}" \
+            --catalog "$PWD/target/authoring-catalog"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: editor-compatibility
+          path: |
+            target/test-evidence/editors-*/*.log
+            target/test-evidence/editors-*/report.json
+          if-no-files-found: warn
 
   build:
     needs: changes
@@ -375,7 +464,7 @@ jobs:
 
   verify:
     if: always()
-    needs: [changes, quality, clippy, portable-tests, build, vm-environment, kernel, security, workflow-policy, fuzz]
+    needs: [changes, quality, clippy, portable-tests, editor-compatibility, build, vm-environment, kernel, security, workflow-policy, fuzz]
     runs-on: ubuntu-24.04
     steps:
       - name: Require all checks, including SAST and VM qualification
@@ -385,7 +474,7 @@ jobs:
         run: |
           jq --exit-status --arg heavy "$HEAVY" '
             to_entries | all(
-              if (.key == "build" or .key == "vm-environment" or .key == "kernel") and $heavy == "false"
+              if (.key == "build" or .key == "vm-environment" or .key == "kernel" or .key == "editor-compatibility") and $heavy == "false"
               then .value.result == "skipped"
               else .value.result == "success" end
             )' <<< "$NEEDS"

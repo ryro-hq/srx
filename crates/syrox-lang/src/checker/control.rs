@@ -1,9 +1,10 @@
 //! Branch checking shares the same affine bindings and budgets as ordinary bodies.
 
 use super::{
-    BTreeSet, Checker, Context, Expression, Literal, MatchArm, Pattern, Primitive,
+    BTreeSet, Checker, Constant, Context, Expression, Literal, MatchArm, Pattern, Primitive,
     ResolvedItemKind, Span, Ty,
 };
+use crate::diagnostic::Diagnostic;
 
 impl Checker<'_> {
     pub(super) fn boolean_type(&mut self, span: Span) -> Ty {
@@ -58,7 +59,7 @@ impl Checker<'_> {
             "if condition",
         );
         if self.static_mode
-            && let Some(super::Constant::Boolean(value)) = self.constant_value(condition, 0)
+            && let Some(Constant::Boolean(value)) = self.constant_value(condition, 0)
         {
             return self.check_expr(
                 &branches[usize::from(!value)],
@@ -173,14 +174,7 @@ impl Checker<'_> {
                     _ => "<invalid>".into(),
                 })
                 .collect();
-            let trace = self.static_descriptions.join(" -> ");
-            let requested = super::specialization::constant_description(&constant, self);
-            let span = self
-                .static_calls
-                .first()
-                .copied()
-                .unwrap_or(value.span);
-            self.error(format!("static match has no applicable case: {trace}; requested {requested}; alternatives: {}", alternatives.join(", ")), span);
+            self.static_match_miss(value.span, &constant, &alternatives.join(", "));
             return Ty::Error;
         }
         let baseline = self.body.bindings.clone();
@@ -212,5 +206,34 @@ impl Checker<'_> {
             );
         }
         result.unwrap_or(Ty::Error)
+    }
+
+    pub(super) fn static_match_miss(
+        &mut self,
+        selector: Span,
+        constant: &Constant,
+        alternatives: &str,
+    ) {
+        let trace = self.static_descriptions.join(" -> ");
+        let requested = super::specialization::constant_description(constant, self);
+        let span = self
+            .static_calls
+            .first()
+            .copied()
+            .unwrap_or(selector);
+        let mut diagnostic = Diagnostic::error(
+            format!(
+                "static match has no applicable case: {trace}; requested {requested}; alternatives: {alternatives}"
+            ),
+            span,
+        );
+        if span != selector {
+            diagnostic = diagnostic.with_related(selector, "selection failed at this match");
+        }
+        if !alternatives.is_empty() {
+            diagnostic =
+                diagnostic.with_note("Use one of the listed alternatives for this selection.");
+        }
+        self.push_diagnostic(diagnostic);
     }
 }

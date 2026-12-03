@@ -1,0 +1,12 @@
+{
+  "catalog": true,
+  "completion": { "needle": "listen =", "offset": 2, "labels": ["listen"], "detail": "ListenPort" },
+  "definition": { "needle": "nginx_settings", "offset": 2, "file": "../srx-pkgs/recipes/packages/nginx/integration.srx", "declaration": "nginx_settings" },
+  "hover": { "needle": "nginx_settings", "offset": 2, "text": "PackageRef" },
+  "virtualSource": { "needle": "os: Services", "offset": 5, "text": "struct Services" },
+  "diagnostic": { "before": "proxyPass =", "after": "proxyPas =", "text": "unknown field `proxyPas`", "hint": "`proxyPass`" },
+  "additionalDiagnostics": [
+    { "before": "version = \"1.30.6\"", "after": "version = \"not-a-release\"", "text": "requested \"not-a-release\"", "hint": "Use one of the listed alternatives" }
+  ],
+  "formattedLine": "    pkgs = \"path:../srx-pkgs\";"
+}

@@ -1,0 +1,21 @@
+inputs {
+    config = "modules:config";
+    recipes = "modules:recipes";
+}
+pub let greeting = recipe_ref(recipes::greeting::make);
+fn settings_yaml() -> ConfigText {
+    let settings = std::toml::decode<config::settings::Settings>(std::files::read_text("assets/settings.toml"));
+    std::yaml::encode<config::settings::Settings>(settings)
+}
+outputs {
+    os: Services = Services {
+        pkgs = [];
+        services = [Service {
+                id = "greeting";
+                files = [ConfigFile {
+                        path = "settings.yaml";
+                        text = settings_yaml();
+                    }];
+            }];
+    };
+}

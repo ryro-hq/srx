@@ -1,5 +1,8 @@
 # Language reference
 
+New to srx? Start with the [language tutorial](language-tutorial.md), then use
+the [cookbook](language-cookbook.md) for package and service patterns.
+
 These examples are complete source files in [`examples/language`](../examples/language).
 The `language_reference` CLI test checks their formatting, their source diagnostics
 and the exact examples printed here. Run it with:

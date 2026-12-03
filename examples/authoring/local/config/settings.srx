@@ -1,0 +1,5 @@
+pub value Port(int) where 1 ..= 65535;
+pub struct Settings {
+    port: Port = 8080;
+    #[key("display-name")] name: ConfigText;
+}

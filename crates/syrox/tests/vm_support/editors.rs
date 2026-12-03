@@ -18,6 +18,7 @@ pub struct Inputs {
     pub vscode: PathBuf,
     pub neovim: PathBuf,
     pub opencode: PathBuf,
+    pub catalog: Option<PathBuf>,
     pub hosts: bool,
 }
 
@@ -53,7 +54,7 @@ pub fn main(args: &[String]) -> Result<()> {
         }
         if !matches!(
             arg.as_str(),
-            "--binary" | "--vscode" | "--neovim" | "--opencode"
+            "--binary" | "--vscode" | "--neovim" | "--opencode" | "--catalog"
         ) {
             return Err(format!("unknown editor option: {arg}").into());
         }
@@ -78,6 +79,7 @@ pub fn main(args: &[String]) -> Result<()> {
         vscode: take("--vscode")?,
         neovim: take("--neovim")?,
         opencode: take("--opencode")?,
+        catalog: options.remove("--catalog"),
         hosts,
     };
     let evidence = input
@@ -112,14 +114,6 @@ pub fn run(input: &Inputs, tools: &Tools, evidence: &Path) -> Result<()> {
         if fs::metadata(&binary)?.permissions().mode() & 0o111 == 0 {
             return Err("editor candidate must be executable".into());
         }
-        let fixture = input.core.join("tests/fixtures/editor-compat");
-        if !fixture.join("case.json").is_file() || !fixture.join("project/main.srx").is_file() {
-            return Err(format!(
-                "shared editor fixture is missing: {}",
-                fixture.display()
-            )
-            .into());
-        }
         for checkout in [
             &input.vscode,
             &input.neovim,
@@ -138,6 +132,26 @@ pub fn run(input: &Inputs, tools: &Tools, evidence: &Path) -> Result<()> {
         let candidate = candidates.join("srx");
         let pin = snapshot::copy_candidate(&binary, &candidate, 128 * 1024 * 1024)?;
         report["candidate"] = json!({"path":binary,"sha256":pin});
+        let fixtures = input.core.join("tests/fixtures/editor-compat");
+        let staged = if let Some(checkout) = &input.catalog {
+            let checkout = checkout.canonicalize()?;
+            let (staged, revision) =
+                stage_catalog(input, &checkout, &candidate, evidence, &control)?;
+            report["catalog"] = json!({"checkout": checkout, "revision": revision});
+            Some(staged)
+        } else {
+            None
+        };
+        let fixture = staged
+            .as_ref()
+            .map_or(fixtures.as_path(), tempfile::TempDir::path);
+        if !fixture.join("case.json").is_file() || !fixture.join("project/main.srx").is_file() {
+            return Err(format!(
+                "shared editor fixture is missing: {}",
+                fixture.display()
+            )
+            .into());
+        }
         report["fixture"] = json!(fixture);
         let worker = binary.with_file_name("syrox-worker");
         if worker.exists() {
@@ -183,13 +197,20 @@ pub fn run(input: &Inputs, tools: &Tools, evidence: &Path) -> Result<()> {
             let mut host = Command::new(&tools.npm);
             host.args(["run", "test:host"]);
             commands.push((&input.opencode, host, "opencode-test-host".into()));
+            let mut formatter = Command::new(&tools.node);
+            formatter.arg(scripts.join("opencode-format.mjs"));
+            commands.push((
+                &input.opencode,
+                formatter,
+                "opencode-format-host".into(),
+            ));
         }
         for (checkout, mut cmd, label) in commands {
             process::command(
                 cmd.current_dir(checkout)
                     .env("SRX_BIN", &candidate)
                     .env("SRX_STD_DIR", input.core.join("std"))
-                    .env("SRX_LSP_FIXTURE", &fixture)
+                    .env("SRX_LSP_FIXTURE", fixture)
                     .env("XDG_STATE_HOME", evidence.join("editor-state")),
                 &evidence.join(format!("{label}.log")),
                 Duration::from_mins(10),
@@ -211,4 +232,93 @@ pub fn run(input: &Inputs, tools: &Tools, evidence: &Path) -> Result<()> {
     }
     common::save(&evidence.join("report.json"), &report)?;
     outcome
+}
+
+fn stage_catalog(
+    input: &Inputs,
+    checkout: &Path,
+    candidate: &Path,
+    evidence: &Path,
+    control: &Control,
+) -> Result<(tempfile::TempDir, String)> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(checkout)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot resolve catalog HEAD in {}",
+            checkout.display()
+        )
+        .into());
+    }
+    let revision = String::from_utf8(output.stdout)?
+        .trim()
+        .to_owned();
+    if !syrox_encoding::is_lower_hex(&revision, 40) {
+        return Err("expected a SHA-1 catalog commit".into());
+    }
+
+    let root = tempfile::Builder::new()
+        .prefix("srx-editor-catalog-")
+        .tempdir()?;
+    let catalog = root.path().join("srx-pkgs");
+    let archive = root.path().join("catalog.tar");
+    let project = root.path().join("project");
+    fs::create_dir(&catalog)?;
+    fs::create_dir(&project)?;
+    fs::copy(
+        input
+            .core
+            .join("tests/fixtures/editor-compat/catalog-case.json"),
+        root.path().join("case.json"),
+    )?;
+    let source = fs::read_to_string(
+        input
+            .core
+            .join("examples/authoring/nginx-service/main.srx"),
+    )?;
+    let unformatted = source.replacen("    pkgs = \"path:", " pkgs = \"path:", 1);
+    if unformatted == source {
+        return Err("missing nginx example's formatting marker".into());
+    }
+    fs::write(project.join("main.srx"), unformatted)?;
+    for (command, label) in [
+        (
+            Command::new("git")
+                .current_dir(checkout)
+                .args(["archive", "--format=tar", "--output"])
+                .arg(&archive)
+                .arg(&revision),
+            "catalog-archive",
+        ),
+        (
+            Command::new("tar")
+                .current_dir(&catalog)
+                .arg("-xf")
+                .arg(&archive),
+            "catalog-extract",
+        ),
+        (
+            Command::new(candidate)
+                .args(["project", "lock"])
+                .arg(&catalog),
+            "catalog-lock",
+        ),
+        (
+            Command::new(candidate)
+                .args(["project", "lock"])
+                .arg(&project),
+            "catalog-project-lock",
+        ),
+    ] {
+        process::command(
+            command,
+            &evidence.join(format!("{label}.log")),
+            Duration::from_mins(1),
+            control,
+        )?;
+    }
+    fs::remove_file(archive)?;
+    Ok((root, revision))
 }

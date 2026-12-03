@@ -139,6 +139,8 @@ fn suite(name: &str) -> Result {
                     "--no-default-features",
                     "--bins",
                     "--test",
+                    "authoring",
+                    "--test",
                     "cli",
                     "--test",
                     "diagnostics",

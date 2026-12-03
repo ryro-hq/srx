@@ -1,0 +1,17 @@
+inputs {
+    pkgs = "path:../srx-pkgs";
+}
+let packages = pkgs.forPlatform {
+    system = "linux-x86_64";
+    libc = "musl";
+};
+let selected = packages.hello {
+    version = "2.12.1";
+};
+let hello = package_recipe(selected);
+outputs {
+    dev: Shell = Shell {
+        pkgs = [select_command(hello, "out", "hello")];
+        services = [];
+    };
+}

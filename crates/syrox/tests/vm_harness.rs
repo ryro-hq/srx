@@ -362,6 +362,7 @@ fn editor_fixture() -> (
             vscode,
             neovim,
             opencode,
+            catalog: None,
             hosts: false,
         },
         Tools {
@@ -409,7 +410,7 @@ fn editor_checks_pin_candidate_and_run_optional_host_commands() {
         assert_eq!(
             logs.len(),
             if hosts {
-                8
+                9
             } else {
                 6
             }
@@ -422,6 +423,12 @@ fn editor_checks_pin_candidate_and_run_optional_host_commands() {
         );
         assert_eq!(
             evidence.join("opencode-test-host.log").is_file(),
+            hosts
+        );
+        assert_eq!(
+            evidence
+                .join("opencode-format-host.log")
+                .is_file(),
             hosts
         );
         for log in logs {
@@ -474,7 +481,7 @@ fn editor_fixture_and_command_failure_preserve_failed_report() {
 #[test]
 fn registry_classifies_every_ignored_test_and_filters_restart_exactly() {
     let entries = common::gates();
-    assert_eq!(entries.len(), 85);
+    assert_eq!(entries.len(), 86);
     let counts: Vec<_> = [
         "gate",
         "qualification",
@@ -491,7 +498,7 @@ fn registry_classifies_every_ignored_test_and_filters_restart_exactly() {
             .count()
     })
     .collect();
-    assert_eq!(counts, [45, 1, 25, 4, 1, 9]);
+    assert_eq!(counts, [45, 1, 25, 4, 1, 10]);
     let selection = common::Selection::parse(&[
         "shell_restart".into(),
         "--nocapture".into(),

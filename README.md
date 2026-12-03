@@ -176,8 +176,9 @@ contracts and verified limits. Bootable system images remain under implementatio
 
 ## The language
 
-See the [language reference](docs/language.md) for checked, executable examples
-of bindings, record calls, platform conditions and shared recipes.
+Start with the [language tutorial](docs/language-tutorial.md) to write and plan
+a project. The [cookbook](docs/language-cookbook.md) covers package and service
+patterns; the [language reference](docs/language.md) explains the syntax.
 
 ## Typed configuration
 

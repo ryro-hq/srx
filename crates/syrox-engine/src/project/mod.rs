@@ -339,7 +339,7 @@ pub enum ProjectOperationError {
     },
     #[error(transparent)]
     Check(#[from] CheckFailure),
-    #[error("project has no {name}")]
+    #[error("project has no {name}; run `srx project lock <project>` to create it")]
     MissingLock {
         name: &'static str,
     },
@@ -348,13 +348,17 @@ pub enum ProjectOperationError {
         #[source]
         source: lock::LockFormatError,
     },
-    #[error("project sources have drifted from the lock")]
+    #[error(
+        "project sources have drifted from Syrox.lock; review the edits and run `srx project lock <project>` if they are intentional"
+    )]
     ProjectDrift,
     #[error("project changed while preparing its configuration; retry")]
     ConcurrentEdit,
     #[error("another operation is updating this project's lock; retry")]
     LockBusy,
-    #[error("project graph lock has drifted from its authenticated child snapshots")]
+    #[error(
+        "Syrox.lock no longer matches the authenticated child snapshots; review the input changes, lock any updated local child first, then run `srx project lock <project>`"
+    )]
     GraphDrift,
     #[error(
         "project asset `{path}` is not authenticated in the consuming project with the requested digest"
@@ -370,7 +374,9 @@ pub enum ProjectOperationError {
         "Syrox.graph.lock was written by an earlier srx format; run `srx project lock` to remove it"
     )]
     EarlierGraphLock,
-    #[error("authenticated standard library has drifted from the lock")]
+    #[error(
+        "authenticated standard library has drifted from Syrox.lock; use the original srx and --std selection, or run `srx project lock <project>` to accept the new standard library"
+    )]
     StandardLibraryDrift,
     #[error("project lock is a symbolic link")]
     LockSymlink,
@@ -484,11 +490,20 @@ pub enum CheckFailure {
         path: PathBuf,
     },
     #[error(
-        "input `{name}` has unsupported locator `{locator}`; expected path:, modules: or github:"
+        "{site}: input `{name}` has unsupported locator `{locator}`; use a literal starting with path:, modules: or github:"
     )]
     UnsupportedLocator {
+        site: String,
         name: String,
         locator: String,
+    },
+    #[error(
+        "{site}: input `{name}` directory does not exist: {path}; update the locator or check out the input at that path"
+    )]
+    MissingInputDirectory {
+        site: String,
+        name: String,
+        path: PathBuf,
     },
     #[error("input `{name}` path must be relative and contain no `..`: {path}")]
     UnsafeInputPath {
@@ -503,13 +518,17 @@ pub enum CheckFailure {
     InvalidModuleInput {
         reason: String,
     },
-    #[error("child project {path} has no {name}")]
+    #[error(
+        "{site}: child project {path} has no {name}; run `srx project lock` in the child project first"
+    )]
     MissingChildLock {
+        site: String,
         path: PathBuf,
         name: &'static str,
     },
-    #[error("child project {path} lock could not be verified: {reason}")]
+    #[error("{site}: child project {path} lock could not be verified: {reason}")]
     InvalidChildLock {
+        site: String,
         path: PathBuf,
         reason: String,
     },
