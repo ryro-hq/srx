@@ -130,6 +130,31 @@ pub(in crate::deployment) fn manifest(value: &GenerationManifest) -> Result<()> 
         "generation contains unreferenced outputs",
     )
 }
+
+pub(super) fn services_credentials(value: &GenerationManifest) -> Result<()> {
+    require(
+        value.session_states.is_empty(),
+        "session state is not supported by Services",
+    )?;
+    for key in value.exposures.values() {
+        if let Some(command) = value.commands.get(key) {
+            require(
+                command.credential_names().is_empty(),
+                "commands using service credentials cannot be exposed",
+            )?;
+        }
+    }
+    for command in value.commands.values() {
+        require(
+            !command
+                .environment
+                .contains_key(super::encoding::CREDENTIALS_DIRECTORY)
+                || command.credential_names().is_empty(),
+            "CREDENTIALS_DIRECTORY is reserved for delivery",
+        )?;
+    }
+    Ok(())
+}
 fn output_ref<'a>(
     value: &'a GenerationManifest,
     key: &'a str,

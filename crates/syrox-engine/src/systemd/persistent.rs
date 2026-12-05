@@ -1,5 +1,7 @@
 use super::{SystemdError, SystemdScope, SystemdUnitName, absolute};
+use crate::deployment::services::credentials::host_source;
 use crate::store::ContentDigest;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -20,6 +22,7 @@ pub(crate) struct ServicesUnitInput {
     pub start_timeout: Duration,
     pub stop_timeout: Duration,
     pub restart: crate::execution::restart::ProcessRestart,
+    pub credentials: BTreeSet<String>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ServicesUnitContract {
@@ -47,6 +50,18 @@ impl ServicesUnitContract {
         if input.uid == 0 || input.gid == 0 || input.uid == u32::MAX || input.gid == u32::MAX {
             return Err(SystemdError::Invalid(
                 "Services launcher requires explicit nonzero uid/gid",
+            ));
+        }
+        if !input.credentials.is_empty()
+            && (!matches!(input.scope, SystemdScope::System)
+                || input.credentials.len() > crate::config::secrets::MAX_SERVICE_SECRETS
+                || input
+                    .credentials
+                    .iter()
+                    .any(|name| !crate::config::secrets::valid_name(name)))
+        {
+            return Err(SystemdError::Invalid(
+                "invalid system Services credentials",
             ));
         }
         if matches!(input.scope, SystemdScope::User { .. }) {
@@ -91,6 +106,14 @@ impl ServicesUnitContract {
     pub(crate) fn binding(&self) -> ContentDigest {
         self.input.binding
     }
+    pub(crate) fn credentials(&self) -> &BTreeSet<String> {
+        &self.input.credentials
+    }
+    pub(super) fn credential_sources(&self) -> impl Iterator<Item = (&str, String)> {
+        self.credentials()
+            .iter()
+            .map(|name| (name.as_str(), host_source(self.unit(), name)))
+    }
     pub(crate) fn file_digest(&self) -> ContentDigest {
         ContentDigest::sha256(&self.render())
     }
@@ -112,6 +135,14 @@ impl ServicesUnitContract {
             self.input.stop_timeout.as_micros()
         )
         .expect("String write");
+        if !self.credentials().is_empty() {
+            result.push_str("PrivateMounts=yes\nLimitCORE=0\n");
+            for (name, path) in self.credential_sources() {
+                // Both components are validated and cannot contain specifiers,
+                // syntax characters, or escapes.
+                writeln!(result, "LoadCredential={name}:{path}").expect("String write");
+            }
+        }
         result.push_str("ExecStart=:");
         for (index, value) in self.argv.iter().enumerate() {
             if index != 0 {
@@ -183,6 +214,7 @@ pub(super) mod tests {
             gid: 1000,
             start_timeout: Duration::from_secs(30),
             stop_timeout: Duration::from_secs(2),
+            credentials: BTreeSet::new(),
         }
     }
     #[test]
@@ -210,6 +242,34 @@ pub(super) mod tests {
             contract.file_digest(),
             ContentDigest::sha256(&contract.render())
         );
+    }
+    #[test]
+    fn renderer_delivers_names_through_unit_specific_paths_in_system_scope_only() {
+        let mut request = input();
+        request
+            .credentials
+            .extend(["token".into(), "second".into()]);
+        let contract = ServicesUnitContract::new(request.clone()).unwrap();
+        let rendered = String::from_utf8(contract.render()).unwrap();
+        assert!(rendered.contains("PrivateMounts=yes\nLimitCORE=0\n"));
+        assert!(rendered.contains(
+            "LoadCredential=token:/etc/syrox/credentials/syrox-services-test.service/token\n"
+        ));
+        assert!(rendered.contains(
+            "LoadCredential=second:/etc/syrox/credentials/syrox-services-test.service/second\n"
+        ));
+        assert!(!rendered.contains("SetCredential="));
+        let properties = super::super::loaded::credential_properties(&contract);
+        assert!(properties.iter().any(|property| {
+            property.name == "LoadCredential" && property.expected.signature() == "a(ss)"
+        }));
+        let mut bad = request.clone();
+        bad.credentials.insert("../other".into());
+        assert!(ServicesUnitContract::new(bad).is_err());
+        request.scope = SystemdScope::User {
+            bus_socket: "/run/user/1000/bus".into(),
+        };
+        assert!(ServicesUnitContract::new(request).is_err());
     }
     #[test]
     fn constructor_rejects_injection_invalid_paths_and_user_identity_before_effects() {

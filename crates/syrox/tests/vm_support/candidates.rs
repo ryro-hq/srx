@@ -143,6 +143,7 @@ for name in session-payload path-payload; do
     gcc -std=c11 -static -no-pie -O2 -Wall -Wextra -Werror "tests/fixtures/$name.c" -o "/evidence/prepared-payloads/$name"
 done
 gcc -std=c11 -O2 -Wall -Wextra -Werror crates/syrox/tests/vm_support/capabilities.c -o /evidence/prepared-payloads/capabilities
+rustc --edition=2024 -D warnings -C opt-level=2 -C strip=debuginfo -C target-feature=+crt-static tests/fixtures/services-credential-probe.rs -o /evidence/prepared-payloads/services-credential-probe
 "#);
     fs::write(evidence.join("prepare-candidates.sh"), script)?;
     let name = format!("syrox-prep-{}", super::host::run_id()?);
@@ -282,6 +283,7 @@ gcc -std=c11 -O2 -Wall -Wextra -Werror crates/syrox/tests/vm_support/capabilitie
                     "session-payload",
                     "path-payload",
                     "capabilities",
+                    "services-credential-probe",
                 ]
                 .into_iter()
                 .map(|name| {

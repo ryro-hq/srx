@@ -23,8 +23,8 @@ pub(crate) struct Arguments {
     /// Inspect the system manager through its local system bus.
     #[arg(long)]
     systemd_system: bool,
-    /// Compare the actual interfaces with the canonical supervision or managed profile.
-    #[arg(long, default_value = "managed", value_parser = ["supervision", "managed"])]
+    /// Compare the actual interfaces with a canonical systemd profile.
+    #[arg(long, default_value = "managed", value_parser = ["supervision", "managed", "service-credentials"])]
     systemd_profile: String,
     /// An already loaded service; inspection never loads or starts it.
     #[arg(long, default_value = "dbus.service")]

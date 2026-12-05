@@ -49,6 +49,7 @@ pub use notify::{SystemdNotificationsProcessed, SystemdNotifier, SystemdNotifyEn
 mod build;
 mod contract;
 mod inspection;
+pub(crate) use contract::catalog_interface_contract;
 pub use contract::{SystemdInterfaceContract, interface_contract};
 pub use inspection::{MissingInterface, SystemdInterfaceInspection};
 pub(crate) mod fd_store;

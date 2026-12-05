@@ -318,15 +318,49 @@ pub(super) fn consumer(
             budget,
         );
     }
-    if kind == PlanConsumerKind::Services
-        && services.iter().any(|service| {
-            service.state == PlanServiceState::Session || !service.secrets.is_empty()
-        })
-    {
-        return context.invalid(
-            "session state and secrets are supported only by managed Shell",
-            budget,
-        );
+    if kind == PlanConsumerKind::Services {
+        for service in &services {
+            let context = context.service(service.id());
+            if service.state == PlanServiceState::Session {
+                return context.invalid(
+                    "session state is supported only by managed Shell",
+                    budget,
+                );
+            }
+            if service.secrets.is_empty() {
+                continue;
+            }
+            for command in service.commands() {
+                budget
+                    .charge_work_units(command.arguments().len() + command.environment().len())?;
+                let uses_credential = command
+                    .arguments()
+                    .iter()
+                    .chain(
+                        command
+                            .environment()
+                            .iter()
+                            .map(|entry| &entry.value),
+                    )
+                    .any(|argument| matches!(argument, PlanCommandArgument::SecretFile(_)));
+                if uses_credential && command.expose().is_some() {
+                    return context.invalid(
+                        "commands using service credentials cannot be exposed",
+                        budget,
+                    );
+                }
+                if uses_credential
+                    && command.environment().iter().any(|entry| {
+                        entry.name == crate::deployment::manifest::encoding::CREDENTIALS_DIRECTORY
+                    })
+                {
+                    return context.invalid(
+                        "CREDENTIALS_DIRECTORY is reserved for delivery",
+                        budget,
+                    );
+                }
+            }
+        }
     }
     if services
         .iter()

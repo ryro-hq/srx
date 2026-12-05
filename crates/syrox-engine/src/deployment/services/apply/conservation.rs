@@ -275,6 +275,9 @@ pub(super) fn snapshot_contract(
         gid: context.gid(),
         start_timeout: context.start_timeout(),
         stop_timeout: context.stop_timeout(),
+        credentials: retained
+            .manifest()
+            .process_credentials(&binding.process_key()),
     })?;
     check(cancellation, deadline)?;
     Ok(contract)

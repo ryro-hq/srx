@@ -177,6 +177,11 @@ fn missing(profile: &str, observed: &Members) -> Result<Vec<MissingInterface>, S
     let profiles: &[&str] = match profile {
         "supervision" => &["supervision"],
         "managed" => &["supervision", "managed"],
+        "service-credentials" => &[
+            "supervision",
+            "managed",
+            "service-credentials",
+        ],
         _ => return Err(invalid("unknown systemd profile")),
     };
     for name in profiles {
@@ -250,6 +255,12 @@ mod tests {
                 .extend(members.clone());
         }
         assert!(missing("managed", &observed).unwrap().is_empty());
+        assert!(
+            missing("service-credentials", &observed)
+                .unwrap()
+                .iter()
+                .any(|item| item.member == "LoadCredential")
+        );
         observed
             .get_mut("service_methods")
             .unwrap()

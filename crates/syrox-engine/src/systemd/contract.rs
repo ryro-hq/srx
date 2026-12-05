@@ -298,6 +298,7 @@ pub fn interface_contract() -> Result<SystemdInterfaceContract, SystemdError> {
         properties::observed_transient(&request)?,
     )?;
     let mut persistent = ServicesUnitContract::new(ServicesUnitInput {
+        credentials: std::collections::BTreeSet::new(),
         unit: request.unit.clone(),
         scope: SystemdScope::System,
         worker: "/contract/worker".into(),
@@ -312,6 +313,16 @@ pub fn interface_contract() -> Result<SystemdInterfaceContract, SystemdError> {
         restart: ProcessRestart::Never,
     })?;
     observed(&mut managed, loaded::properties(&persistent))?;
+    persistent
+        .input
+        .credentials
+        .insert("fixture".into());
+    let mut service_credentials = BTreeMap::new();
+    observed(
+        &mut service_credentials,
+        loaded::credential_properties(&persistent),
+    )?;
+    persistent.input.credentials.clear();
     // Only extract property types for the user profile, without claiming a live UID.
     persistent.input.scope = SystemdScope::User {
         bus_socket: "/run/user/1000/bus".into(),
@@ -347,8 +358,26 @@ pub fn interface_contract() -> Result<SystemdInterfaceContract, SystemdError> {
                     members: managed,
                 },
             ),
+            (
+                "service-credentials",
+                Profile {
+                    upstream_baseline: 254,
+                    extends: Some("managed"),
+                    members: service_credentials,
+                },
+            ),
         ]),
     })
+}
+
+pub(crate) fn catalog_interface_contract() -> Result<SystemdInterfaceContract, SystemdError> {
+    let mut contract = interface_contract()?;
+    // Catalog.lock pins the build/qualification requirements. Opt-in runtime
+    // profiles that it does not yet exercise must not rekey unrelated packages.
+    contract
+        .profiles
+        .retain(|name, _| matches!(*name, "supervision" | "managed"));
+    Ok(contract)
 }
 
 pub(super) fn property_signature(
@@ -387,6 +416,19 @@ mod tests {
         assert_eq!(
             contract.profiles["managed"].members["service_properties"]["CPUQuotaPerSecUSec"],
             "t"
+        );
+        assert_eq!(
+            contract.profiles["service-credentials"].members["service_properties"]["LoadCredential"],
+            "a(ss)"
+        );
+        assert_eq!(
+            catalog_interface_contract()
+                .unwrap()
+                .profiles
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            ["managed", "supervision"]
         );
         assert_eq!(
             property_signature(UNIT_INTERFACE, "Job").unwrap(),

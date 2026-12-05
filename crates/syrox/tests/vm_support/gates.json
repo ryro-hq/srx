@@ -306,6 +306,22 @@
   {
     "package": "syrox-engine",
     "target": "lib",
+    "name": "deployment::services::apply::preparation::credentials_vm::host_directory_credentials_reach_only_consumers",
+    "category": "qualification",
+    "group": "services",
+    "reason": "acceptance VM root phase: system manager grants, same-UID isolation, missing grant and secret-free evidence"
+  },
+  {
+    "package": "syrox-engine",
+    "target": "lib",
+    "name": "deployment::services::apply::preparation::credentials_vm::prepare_service_fixtures",
+    "category": "fixture",
+    "group": "services",
+    "reason": "non-root fixture constructor invoked only by the Services credential qualification"
+  },
+  {
+    "package": "syrox-engine",
+    "target": "lib",
     "name": "systemd::loaded::tests::real_loaded_services_unit_observation_gate",
     "category": "external",
     "group": "manager",

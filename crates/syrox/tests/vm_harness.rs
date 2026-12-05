@@ -474,7 +474,7 @@ fn editor_fixture_and_command_failure_preserve_failed_report() {
 #[test]
 fn registry_classifies_every_ignored_test_and_filters_restart_exactly() {
     let entries = common::gates();
-    assert_eq!(entries.len(), 85);
+    assert_eq!(entries.len(), 87);
     let counts: Vec<_> = [
         "gate",
         "qualification",
@@ -491,7 +491,7 @@ fn registry_classifies_every_ignored_test_and_filters_restart_exactly() {
             .count()
     })
     .collect();
-    assert_eq!(counts, [45, 1, 25, 4, 1, 9]);
+    assert_eq!(counts, [45, 2, 26, 4, 1, 9]);
     let selection = common::Selection::parse(&[
         "shell_restart".into(),
         "--nocapture".into(),
@@ -852,12 +852,19 @@ fn essential_suite_selects_eight_journeys_and_full_keeps_distinct_gates() {
         assert_eq!(exact, vec![gate]);
     }
     assert!(common::Selection::parse(&["--suite".into(), "unknown".into()]).is_err());
+    let qualifiers = common::gates()
+        .into_iter()
+        .filter(|gate| gate.category == common::Category::Qualification)
+        .collect::<Vec<_>>();
     assert_eq!(
-        common::gates()
+        qualifiers
             .iter()
-            .filter(|gate| gate.category == common::Category::Qualification)
-            .count(),
-        1
+            .filter_map(|gate| gate.name.rsplit("::").next())
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from([
+            "host_directory_credentials_reach_only_consumers",
+            "kernel_pidfs_identity_is_stable_across_independent_opens",
+        ])
     );
 }
 

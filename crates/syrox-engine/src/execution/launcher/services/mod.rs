@@ -1,5 +1,6 @@
 use crate::deployment::services::{
     activation::{ActivationJournal, ExecutionEpoch},
+    credentials,
     installation::{GenerationInstallation, RetainedGeneration},
     launch_binding::ServicesLaunchBinding,
     paths::ServicesExecutionPaths,
@@ -15,7 +16,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::fd::AsFd as _;
 use std::os::unix::process::ExitStatusExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 mod context;
@@ -89,7 +90,7 @@ pub unsafe fn run_services_worker(
         deadline,
         cancel,
     )?;
-    let opened = open_runtime(
+    let mut opened = open_runtime(
         &arguments,
         &installation,
         binding,
@@ -104,6 +105,22 @@ pub unsafe fn run_services_worker(
         cancel,
         deadline,
     )?;
+    if !opened.contract.credentials().is_empty() {
+        let directory = std::env::var_os(credentials::ENVIRONMENT)
+            .ok_or_else(|| invalid("missing systemd credential directory"))?;
+        let mut descriptors = credentials::capture_delivered(
+            &opened.binding.unit(),
+            Path::new(&directory),
+            opened.contract.credentials(),
+            cancel,
+            deadline,
+        )
+        .ok_or_else(|| invalid("systemd credentials are missing, invalid, or oversized"))?;
+        opened
+            .prepared
+            .descriptors
+            .append(&mut descriptors);
+    }
     let notifier = SystemdNotifier::connect(&endpoint, remaining(deadline)?, cancel)?;
     let retention = handoff_retention(
         &mut manager,
@@ -358,6 +375,9 @@ fn open_runtime(
         gid: context.gid(),
         start_timeout: context.start_timeout(),
         stop_timeout: context.stop_timeout(),
+        credentials: generation
+            .manifest()
+            .process_credentials(&binding.process_key()),
     })?;
     check(deadline, cancel)?;
     Ok(Opened {
