@@ -9,6 +9,7 @@ pub(in crate::deployment) const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub(in crate::deployment) const MAX_ITEMS: usize = 65_536;
 const HEADER: &[u8] = formats::GENERATION_LINE.as_bytes();
 const SHELL_HEADER: &[u8] = formats::SHELL_SESSION_LINE.as_bytes();
+pub(crate) const CREDENTIALS_DIRECTORY: &str = "CREDENTIALS_DIRECTORY";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +110,18 @@ pub(in crate::deployment) struct Invocation {
     pub arguments: Vec<Argument>,
     pub environment: BTreeMap<String, Argument>,
 }
+impl Invocation {
+    pub(in crate::deployment) fn credential_names(&self) -> BTreeSet<String> {
+        self.arguments
+            .iter()
+            .chain(self.environment.values())
+            .filter_map(|argument| match argument {
+                Argument::SecretFile(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::deployment) struct Config {
@@ -148,6 +161,12 @@ pub(crate) struct GenerationManifest {
     pub(in crate::deployment) validators: BTreeSet<String>,
 }
 impl GenerationManifest {
+    pub(crate) fn process_credentials(&self, key: &str) -> BTreeSet<String> {
+        self.processes
+            .get(key)
+            .and_then(|process| self.commands.get(&process.command))
+            .map_or_else(BTreeSet::new, Invocation::credential_names)
+    }
     pub(in crate::deployment) fn empty(launcher: LauncherIdentity) -> Self {
         Self {
             launcher,
@@ -178,10 +197,8 @@ impl GenerationManifest {
                 "Shell process restart is unsupported",
             ));
         }
-        if header == HEADER && (!self.session_states.is_empty() || !self.secrets.is_empty()) {
-            return Err(GenerationError::Invalid(
-                "session state and secrets are not supported by Services",
-            ));
+        if header == HEADER {
+            super::validate_manifest::services_credentials(self)?;
         }
         super::validate_manifest::manifest(self)?;
         let mut writer = BoundedWriter(header.to_vec());

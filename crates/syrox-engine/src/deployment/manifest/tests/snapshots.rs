@@ -683,7 +683,20 @@ fn shell_secret_snapshot_contains_declarations_only_and_rejects_undeclared_refer
         .unwrap()
         .arguments
         .push(Argument::SecretFile("token".into()));
+    let services = manifest.canonical_bytes().unwrap();
+    let decoded =
+        GenerationManifest::decode_bounded(&services, ContentDigest::sha256(&services)).unwrap();
+    assert_eq!(
+        decoded.process_credentials("a/server"),
+        BTreeSet::from(["token".into()])
+    );
+    assert!(decoded.process_credentials("b/server").is_empty());
+    let exposed = manifest
+        .exposures
+        .insert("probe".into(), "service/a/run".into());
+    assert!(exposed.is_none());
     assert!(manifest.canonical_bytes().is_err());
+    manifest.exposures.remove("probe");
     let snapshot = ShellSessionManifest::new(manifest.clone());
     let bytes = snapshot.canonical_bytes().unwrap();
     assert_eq!(
@@ -691,6 +704,7 @@ fn shell_secret_snapshot_contains_declarations_only_and_rejects_undeclared_refer
         snapshot
     );
     manifest.secrets.clear();
+    assert!(manifest.canonical_bytes().is_err());
     assert!(
         ShellSessionManifest::new(manifest)
             .canonical_bytes()

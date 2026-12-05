@@ -887,7 +887,7 @@ fn unsupported_shell_restart_fails_before_realization_or_state() {
 }
 
 #[test]
-fn secret_files_require_declared_names_and_managed_shell_destination() {
+fn secret_files_require_declarations_and_services_refuses_public_exposure() {
     let service = r#"std::Service { id = "credentials"; secrets = ["token"];
         commands = [std::ServiceCommand { name = "run"; command = std::recipe_command(tools, "first");
             arguments = [std::CommandArgument::SecretFile("token")];
@@ -921,6 +921,12 @@ fn secret_files_require_declared_names_and_managed_shell_destination() {
     assert_eq!(selected.len(), 1);
     assert!(!format!("{sources:?}").contains("sentinel"));
     assert!(!plan.to_string().contains("sentinel"));
+    let services = source
+        .replace("std::Shell", "std::Services")
+        .replace("expose = std::Option::Some(\"run\");", "");
+    let plan = package_plan(&services).unwrap();
+    assert!(plan.to_string().contains("token"));
+    assert!(package_plan(&services.replace("TOKEN_FILE", "CREDENTIALS_DIRECTORY")).is_err());
     assert!(
         crate::config::ShellSecretSources::default()
             .for_consumer(consumer)

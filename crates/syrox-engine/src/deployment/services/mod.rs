@@ -16,6 +16,7 @@
 pub(crate) mod abandon;
 pub(crate) mod activation;
 pub(crate) mod apply;
+pub(crate) mod credentials;
 pub(crate) mod diff;
 pub(crate) mod installation;
 pub(crate) mod launch_binding;

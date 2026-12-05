@@ -1,5 +1,6 @@
 use crate::deployment::services::{
     activation::ExecutionEpoch,
+    credentials::{self, CredentialError},
     installation::{
         GenerationConfiguration, GenerationInstallation, GenerationLauncher, InstallationError,
         RetainedGeneration,
@@ -43,6 +44,8 @@ pub(crate) enum PreparationError {
     Binding(#[from] LaunchBindingError),
     #[error(transparent)]
     Systemd(#[from] SystemdError),
+    #[error(transparent)]
+    Credential(#[from] CredentialError),
 }
 type Result<T> = std::result::Result<T, PreparationError>;
 
@@ -134,6 +137,17 @@ fn resources(
         deadline,
     )?;
     let contexts = contexts(input, &generation)?;
+    if matches!(mode, SnapshotMode::Prepare) {
+        for (key, (unit, _)) in &contexts {
+            credentials::check_host_sources(
+                &input.scope,
+                unit,
+                &generation.manifest().process_credentials(key),
+                cancellation,
+                deadline,
+            )?;
+        }
+    }
     let (launcher, configuration) = match mode {
         SnapshotMode::Prepare => (
             input.installation.prepare_launcher(
@@ -276,6 +290,7 @@ fn compose_resource(
         gid: input.gid,
         start_timeout: input.start_timeout,
         stop_timeout: input.stop_timeout,
+        credentials: generation.manifest().process_credentials(key),
     })?;
     Ok(PreparedResource {
         binding,
@@ -377,11 +392,29 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
+            Self::with_credentials(false)
+        }
+        fn with_credentials(credentials: bool) -> Self {
             let (project, consumer) =
-                crate::deployment::manifest::tests::prepared_service_payload_fixture_kind(
+                crate::deployment::manifest::tests::prepared_service_payload_fixture_with_source(
                     &crate::runtime::tests::elf(2, None, &[], None, None),
-                    "",
+                    if credentials {
+                        r#"std::CommandArgument::SecretFile("token")"#
+                    } else {
+                        ""
+                    },
                     "Services",
+                    None,
+                    |source| {
+                        if credentials {
+                            source.replace(
+                                r#"id = "probe";"#,
+                                r#"id = "probe"; secrets = ["token"];"#,
+                            )
+                        } else {
+                            source
+                        }
+                    },
                 );
             let worker = project.path().join("candidate-worker");
             fs::write(&worker, b"authenticated worker fixture").unwrap();
@@ -472,6 +505,39 @@ mod tests {
                 scope: context.scope_key(),
             }
         }
+    }
+
+    #[test]
+    fn absent_grant_fails_before_preparing_launcher_configuration_or_units() {
+        let fixture = Fixture::with_credentials(true);
+        let cancel = Cancellation::default();
+        let paths = fixture.paths(fixture.cwd.path());
+        let epoch = fixture.epoch(&paths);
+        let input = fixture.input(&paths, &epoch);
+        assert!(matches!(
+            prepare_resources(&input, &cancel, deadline()),
+            Err(PreparationError::Credential(
+                CredentialError::Source(_)
+            ))
+        ));
+        assert!(
+            fixture
+                .installation
+                .open_launcher(&fixture.generation, &cancel, deadline())
+                .is_err()
+        );
+        assert!(
+            fixture
+                .installation
+                .open_configuration(&fixture.generation, &cancel, deadline())
+                .is_err()
+        );
+        assert!(
+            fs::read_dir(fixture.units.path())
+                .unwrap()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]

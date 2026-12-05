@@ -56,7 +56,7 @@ impl Catalog {
                     "@host-systemd".to_owned(),
                     ContentDigest::sha256(
                         &serde_json::to_vec(
-                            &crate::systemd::interface_contract()
+                            &crate::systemd::catalog_interface_contract()
                                 .map_err(|error| invalid(error.to_string()))?,
                         )
                         .map_err(|error| invalid(error.to_string()))?,

@@ -53,16 +53,43 @@ pub fn open_resolved(
     directory_only: bool,
     resolve: u64,
 ) -> io::Result<File> {
+    let mut flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    if directory_only {
+        flags |= libc::O_DIRECTORY;
+    }
+    open_with_resolution(directory, path, flags, resolve)
+}
+
+/// Inspect a path without reading its contents or opening a device for I/O.
+/// An `O_PATH` descriptor is not a readable descriptor, even for regular files.
+pub fn open_path_resolved(
+    directory: Option<BorrowedFd<'_>>,
+    path: &Path,
+    directory_only: bool,
+    resolve: u64,
+) -> io::Result<File> {
+    let flags = libc::O_PATH
+        | libc::O_CLOEXEC
+        | if directory_only {
+            libc::O_DIRECTORY
+        } else {
+            0
+        };
+    open_with_resolution(directory, path, flags, resolve)
+}
+
+fn open_with_resolution(
+    directory: Option<BorrowedFd<'_>>,
+    path: &Path,
+    flags: libc::c_int,
+    resolve: u64,
+) -> io::Result<File> {
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "path contains a NUL byte",
         )
     })?;
-    let mut flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
-    if directory_only {
-        flags |= libc::O_DIRECTORY;
-    }
     // SAFETY: open_how's all-zero representation is valid; every defined field
     // is set before passing its fixed ABI layout to the kernel.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
