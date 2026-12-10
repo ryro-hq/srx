@@ -610,6 +610,9 @@ fn abort_with_error(staging: StoreStaging, primary: HttpsError) -> HttpsError {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+pub(crate) use tests::serve_delayed_on;
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::fs;
     use std::io::{Read as _, Write as _};
@@ -671,6 +674,22 @@ mod tests {
         thread::JoinHandle<()>,
     ) {
         let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        serve_delayed_on(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            &issued,
+            responses,
+        )
+    }
+
+    pub(crate) fn serve_delayed_on(
+        listener: TcpListener,
+        issued: &rcgen::CertifiedKey<rcgen::KeyPair>,
+        responses: Vec<(Vec<u8>, Duration)>,
+    ) -> (
+        String,
+        rustls::pki_types::CertificateDer<'static>,
+        thread::JoinHandle<()>,
+    ) {
         let certificate = issued.cert.der().clone();
         // Use the same explicit provider as production, including VM builds.
         let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
@@ -684,7 +703,6 @@ mod tests {
             rustls::pki_types::PrivateKeyDer::Pkcs8(issued.signing_key.serialize_der().into()),
         )
         .unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!(
             "https://localhost:{}/object",

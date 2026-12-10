@@ -108,7 +108,7 @@ impl ArchiveSink for Extraction<'_> {
                 self.aliases
                     .push((path.to_path_buf(), target.into()));
             }
-            MemberKind::GlobalComment | MemberKind::LongName => {
+            MemberKind::GlobalComment | MemberKind::LongName | MemberKind::PaxTimestamps => {
                 return Err(ArchiveError::InvalidTar);
             }
         }
@@ -275,6 +275,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn local_pax_timestamp_headers_are_not_extracted_or_applied() {
+        let bytes = archive(&[
+            member(
+                "./PaxHeaders/source",
+                b"12 mtime=-2\n",
+                b'x',
+                0o644,
+            ),
+            member("source/", b"", b'5', 0o750),
+            member(
+                "source/PaxHeaders/run",
+                b"13 mtime=1.5\n",
+                b'x',
+                0o644,
+            ),
+            member("source/run", b"data", b'0', 0o751),
+        ]);
+        let limits = ArchiveLimits::small_gzip();
+        let target = tempfile::tempdir().unwrap();
+        assert_eq!(
+            extract(
+                &bytes,
+                ArchiveFormat::GzipTar,
+                limits,
+                target.path()
+            )
+            .unwrap(),
+            inspect_reader(bytes.as_slice(), ArchiveFormat::GzipTar, limits).unwrap()
+        );
+        assert!(!target.path().join("PaxHeaders").exists());
+        assert!(!target.path().join("source/PaxHeaders").exists());
+        let output = target.path().join("source/run");
+        let metadata = fs::metadata(&output).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o751);
+        assert_eq!(
+            metadata.modified().unwrap(),
+            std::time::UNIX_EPOCH
+        );
+        assert_eq!(fs::read(output).unwrap(), b"data");
     }
 
     #[test]

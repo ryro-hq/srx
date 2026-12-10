@@ -31,6 +31,7 @@ pub const DEFAULT_LARGE_ARCHIVE_COMPRESSED_BYTES: u64 = 32 * 1024 * 1024;
 /// Limit for the decoder's internal dictionary and related buffers, separate
 /// from the maximum number of bytes produced by decompression.
 pub const MAX_XZ_DECODER_MEMORY_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_PAX_TIMESTAMP_BYTES: usize = 128;
 
 /// Archive admission is independent of the package name. The caller chooses a
 /// format and an explicit resource envelope; neither is inferred from the URL.
@@ -150,7 +151,7 @@ pub enum ArchiveError {
 
 /// Verifies the Store object first, then checks every compressed and expanded
 /// byte without extracting any entry on the host. Only regular files and
-/// directories in the old tar and ustar subsets are admitted.
+/// directories are admitted; bounded local PAX timestamps are validated and ignored.
 pub fn inspect_source_archive(
     store: &Store,
     digest: ContentDigest,
@@ -366,12 +367,13 @@ fn inspect_tar(
     let mut header = [0_u8; 512];
     let mut zeros = 0_u8;
     let mut long_name = None;
+    let mut pax_timestamps = false;
     loop {
         reader
             .read_exact(&mut header)
             .map_err(map_archive_io)?;
         if header.iter().all(|byte| *byte == 0) {
-            if long_name.is_some() {
+            if long_name.is_some() || pax_timestamps {
                 return Err(ArchiveError::InvalidTar);
             }
             zeros += 1;
@@ -389,8 +391,17 @@ fn inspect_tar(
         }
         let (path, size, kind) =
             parse_member_with_long_name(&header, allow_aliases, long_name.as_deref())?;
+        if pax_timestamps && !matches!(kind, MemberKind::File | MemberKind::Directory) {
+            return Err(ArchiveError::UnsafeEntry);
+        }
+        pax_timestamps = kind == MemberKind::PaxTimestamps;
+        if pax_timestamps {
+            validate_pax_timestamps(&mut reader, size)?;
+        }
         if kind == MemberKind::LongName {
             long_name = Some(read_long_name(&mut reader, size)?);
+        }
+        if pax_timestamps || kind == MemberKind::LongName {
             inventory.expanded_bytes += size;
             if inventory.expanded_bytes > limits.expanded_bytes {
                 return Err(ArchiveError::Limit);
@@ -509,9 +520,10 @@ fn register_member(
             MemberKind::Alias(target) => {
                 aliases.insert(path, target);
             }
-            MemberKind::Directory | MemberKind::GlobalComment | MemberKind::LongName => {
-                unreachable!()
-            }
+            MemberKind::Directory
+            | MemberKind::GlobalComment
+            | MemberKind::LongName
+            | MemberKind::PaxTimestamps => unreachable!(),
         }
     }
     Ok(())
@@ -554,6 +566,64 @@ pub(crate) fn validate_global_comment(
         .expect("validated comment length"))
 }
 
+// Local PAX headers may describe timestamps only. Never apply these values:
+// the extracted tree uses SRX's own timestamps, paths, modes and sizes.
+fn validate_pax_timestamps(reader: &mut impl Read, size: u64) -> Result<(), ArchiveError> {
+    let size = usize::try_from(size).map_err(|_| ArchiveError::Limit)?;
+    let mut padded = [0_u8; 512];
+    reader
+        .read_exact(&mut padded)
+        .map_err(map_archive_io)?;
+    if padded[size..].iter().any(|&byte| byte != 0) {
+        return Err(ArchiveError::InvalidTar);
+    }
+    let mut records = std::str::from_utf8(&padded[..size]).map_err(|_| ArchiveError::InvalidTar)?;
+    let mut mtime = false;
+    let mut atime = false;
+    while !records.is_empty() {
+        let (length, _) = records
+            .split_once(' ')
+            .ok_or(ArchiveError::InvalidTar)?;
+        if !decimal_digits(length) {
+            return Err(ArchiveError::InvalidTar);
+        }
+        let end = length
+            .parse::<usize>()
+            .map_err(|_| ArchiveError::InvalidTar)?;
+        let (record, remaining) = records
+            .split_at_checked(end)
+            .ok_or(ArchiveError::InvalidTar)?;
+        let field = record
+            .get(length.len() + 1..)
+            .and_then(|field| field.strip_suffix('\n'))
+            .ok_or(ArchiveError::InvalidTar)?;
+        records = remaining;
+
+        let (key, value) = field
+            .split_once('=')
+            .ok_or(ArchiveError::InvalidTar)?;
+        let seen = match key {
+            "mtime" => &mut mtime,
+            "atime" => &mut atime,
+            _ => return Err(ArchiveError::UnsafeEntry),
+        };
+        let value = value.strip_prefix('-').unwrap_or(value);
+        let valid = value.split_once('.').map_or_else(
+            || decimal_digits(value),
+            |(seconds, fraction)| decimal_digits(seconds) && decimal_digits(fraction),
+        );
+        if *seen || !valid {
+            return Err(ArchiveError::InvalidTar);
+        }
+        *seen = true;
+    }
+    Ok(())
+}
+
+fn decimal_digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum MemberKind {
     Directory,
@@ -561,13 +631,19 @@ pub(crate) enum MemberKind {
     Alias(String),
     GlobalComment,
     LongName,
+    PaxTimestamps,
 }
 
 pub(crate) fn parse_member(
     header: &[u8; 512],
     allow_aliases: bool,
 ) -> Result<(String, u64, MemberKind), ArchiveError> {
-    parse_member_with_long_name(header, allow_aliases, None)
+    let member = parse_member_with_long_name(header, allow_aliases, None)?;
+    // The GitHub snapshot reader has a separate metadata format and policy.
+    if member.2 == MemberKind::PaxTimestamps {
+        return Err(ArchiveError::UnsafeEntry);
+    }
+    Ok(member)
 }
 
 fn parse_member_with_long_name(
@@ -621,6 +697,14 @@ fn parse_member_with_long_name(
             return Err(ArchiveError::UnsafeEntry);
         }
         return Ok((full, size, MemberKind::LongName));
+    }
+    if header[156] == b'x' {
+        if long_name.is_some() || !(1..=MAX_PAX_TIMESTAMP_BYTES as u64).contains(&size) {
+            return Err(ArchiveError::UnsafeEntry);
+        }
+        // GNU tar may prefix the metadata name with "./"; it is never extracted.
+        member_path(full.strip_prefix("./").unwrap_or(&full))?;
+        return Ok((full, size, MemberKind::PaxTimestamps));
     }
     let full = if let Some(long_name) = long_name {
         // GNU tar repeats the first 100 bytes in the following real header.
@@ -886,6 +970,79 @@ mod tests {
             b'L',
             0o644,
         )
+    }
+
+    #[test]
+    fn local_pax_timestamps_charge_entry_and_expanded_byte_limits() {
+        let payload = b"30 mtime=1794362214.310200304\n30 atime=1794362214.310200304\n";
+        let bytes = archive(&[
+            member("./PaxHeaders.71339/source", payload, b'x', 0o644),
+            member("source/", b"", b'5', 0o755),
+            member("source/file", b"data", b'0', 0o644),
+        ]);
+        let inventory = inspect_gzip_tar(bytes.as_slice()).unwrap();
+        assert_eq!(inventory.entries(), 3);
+        assert_eq!(inventory.files(), 1);
+        assert_eq!(
+            inventory.expanded_bytes(),
+            payload.len() as u64 + 4
+        );
+        for limits in [
+            ArchiveLimits {
+                entries: 2,
+                ..ArchiveLimits::small_gzip()
+            },
+            ArchiveLimits {
+                expanded_bytes: inventory.expanded_bytes() - 1,
+                ..ArchiveLimits::small_gzip()
+            },
+        ] {
+            assert!(matches!(
+                inspect_reader(bytes.as_slice(), ArchiveFormat::GzipTar, limits),
+                Err(ArchiveError::Limit)
+            ));
+        }
+    }
+
+    #[test]
+    fn local_pax_timestamps_reject_other_fields_bad_records_and_invalid_placement() {
+        let timestamp = member("PaxHeaders/file", b"11 mtime=0\n", b'x', 0o644);
+        let file = member("file", b"data", b'0', 0o644);
+        for payload in [
+            b"13 path=file\n".as_slice(),
+            b"10 size=4\n",
+            b"11 mtime=0\n11 mtime=1\n",
+            b"11 mtime=.\n",
+            b"12 mtime=0\n",
+            b"0 mtime=0\n",
+            b"",
+            &[b'0'; MAX_PAX_TIMESTAMP_BYTES + 1],
+        ] {
+            let metadata = member("PaxHeaders/file", payload, b'x', 0o644);
+            assert!(inspect_gzip_tar(archive(&[metadata, file.clone()]).as_slice()).is_err());
+        }
+        let mut bad_padding = timestamp.clone();
+        *bad_padding.last_mut().unwrap() = 1;
+        for records in [
+            vec![timestamp.clone()],
+            vec![
+                timestamp.clone(),
+                timestamp.clone(),
+                file.clone(),
+            ],
+            vec![
+                timestamp.clone(),
+                member("device", b"", b'3', 0o644),
+            ],
+            vec![bad_padding, file.clone()],
+        ] {
+            assert!(inspect_gzip_tar(archive(&records).as_slice()).is_err());
+        }
+        let alias = alias("link", "file");
+        assert!(
+            inspect_large_xz_tar(xz_archive(&[alias.clone(), file.clone()]).as_slice()).is_ok()
+        );
+        assert!(inspect_large_xz_tar(xz_archive(&[timestamp, alias, file]).as_slice()).is_err());
     }
 
     #[test]
