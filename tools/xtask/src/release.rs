@@ -63,6 +63,19 @@ fn text(value: &Value, key: &str) -> Result<String> {
         .ok_or_else(|| format!("missing {key}"))?
         .into())
 }
+fn copy_license(source: &Path, destination: &Path) -> Result {
+    // Rust's aggregate COPYRIGHT.html includes its third-party notices.
+    let meta = fs::symlink_metadata(source)?;
+    if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+        return Err(format!(
+            "invalid release license file: {}",
+            source.display()
+        )
+        .into());
+    }
+    fs::copy(source, destination)?;
+    Ok(())
+}
 fn legal_files(source: &Path, destination: &Path) -> Result {
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
@@ -80,15 +93,7 @@ fn legal_files(source: &Path, destination: &Path) -> Result {
         .any(|prefix| name.starts_with(prefix))
             && entry.file_type()?.is_file()
         {
-            // Rust's aggregate COPYRIGHT.html includes its third-party notices.
-            if entry.metadata()?.len() > 64 * 1024 * 1024 {
-                return Err(format!(
-                    "oversized license file: {}",
-                    entry.path().display()
-                )
-                .into());
-            }
-            fs::copy(entry.path(), destination.join(name.as_ref()))?;
+            copy_license(&entry.path(), &destination.join(name.as_ref()))?;
         }
     }
     Ok(())
@@ -112,30 +117,20 @@ fn relation(from: &str, kind: &str, to: &str) -> Value {
     json!({"spdxElementId":from,"relationshipType":kind,"relatedSpdxElement":to})
 }
 
-pub(super) fn core(directory: &Path, target: &str) -> Result {
-    if ![
-        "x86_64-unknown-linux-gnu",
-        "x86_64-unknown-linux-musl",
-    ]
-    .contains(&target)
-    {
-        return Err("unsupported release platform".into());
-    }
-    let os = fs::read_to_string("/etc/os-release")?;
-    if !os
-        .lines()
-        .any(|line| matches!(line, "ID=ubuntu" | "ID=\"ubuntu\""))
-        || !os
-            .lines()
-            .any(|line| matches!(line, "VERSION_ID=24.04" | "VERSION_ID=\"24.04\""))
-    {
-        return Err(
-            "core release preflight requires the qualified Ubuntu 24.04 build runner".into(),
-        );
-    }
-    let commit = output("git", &["rev-parse", "HEAD"])?;
-    let commit = commit.trim();
-    let metadata: Value = serde_json::from_str(&output(
+struct CargoInventory {
+    root: String,
+    packages: Vec<Value>,
+    relations: Vec<Value>,
+}
+
+struct RuntimeGraph<'a> {
+    root: &'a str,
+    packages: BTreeMap<&'a str, &'a Value>,
+    edges: BTreeSet<(&'a str, &'a str)>,
+}
+
+fn cargo_metadata(target: &str) -> Result<Value> {
+    Ok(serde_json::from_str(&output(
         "cargo",
         &[
             "metadata",
@@ -145,52 +140,101 @@ pub(super) fn core(directory: &Path, target: &str) -> Result {
             "--filter-platform",
             target,
         ],
-    )?)?;
+    )?)?)
+}
+
+// Workspace metadata unifies features from development dependencies. Select the actual
+// packages and edges from Cargo's target-specific production tree before attaching metadata.
+fn runtime_graph<'a>(metadata: &'a Value, target: &str) -> Result<RuntimeGraph<'a>> {
     let all = metadata["packages"]
         .as_array()
         .ok_or("missing Cargo packages")?;
-    let root = all
-        .iter()
-        .find(|package| package["name"] == "syrox")
-        .ok_or("missing CLI package")?;
-    let mut pending = vec![text(root, "id")?];
-    let mut selected = BTreeSet::new();
-    let nodes = metadata["resolve"]["nodes"]
-        .as_array()
-        .ok_or("missing Cargo resolution")?;
-    let mut dependencies = Vec::new();
-    while let Some(id) = pending.pop() {
-        if !selected.insert(id.clone()) {
-            continue;
-        }
-        let node = nodes
+    let tree = output(
+        "cargo",
+        &[
+            "tree",
+            "--locked",
+            "-p",
+            "syrox",
+            "--target",
+            target,
+            "--edges",
+            "normal,no-proc-macro",
+            "--prefix",
+            "depth",
+            "--format",
+            " {p}",
+            "--color",
+            "never",
+        ],
+    )?;
+    let mut ancestors = Vec::new();
+    let mut selected = BTreeMap::new();
+    let mut dependencies = BTreeSet::new();
+    for line in tree.lines() {
+        // With a numeric prefix and our separator, even a repeated node starts
+        // with "depth name vVERSION". Cargo can append a local path or "(*)".
+        let mut fields = line.split_whitespace();
+        let depth: usize = fields
+            .next()
+            .ok_or("missing Cargo tree depth")?
+            .parse()?;
+        let name = fields
+            .next()
+            .ok_or("missing Cargo tree package")?;
+        let version = fields
+            .next()
+            .and_then(|v| v.strip_prefix('v'))
+            .ok_or("missing Cargo tree version")?;
+        let mut matches = all
             .iter()
-            .find(|node| node["id"] == id)
-            .ok_or("unresolved dependency")?;
-        for dependency in node["deps"]
-            .as_array()
-            .ok_or("missing dependency edges")?
-        {
-            if dependency["dep_kinds"]
-                .as_array()
-                .ok_or("missing dependency kind")?
-                .iter()
-                .any(|kind| kind["kind"].is_null())
-            {
-                let child = text(dependency, "pkg")?;
-                pending.push(child.clone());
-                dependencies.push((id.clone(), child));
-            }
+            .filter(|p| p["name"] == name && p["version"] == version);
+        let source = matches
+            .next()
+            .ok_or("Cargo tree package has no metadata")?;
+        if matches.next().is_some() {
+            return Err(format!("ambiguous Cargo tree identity: {name} {version}").into());
         }
+        let id = source["id"]
+            .as_str()
+            .ok_or("missing Cargo package ID")?;
+        if depth > ancestors.len() || (depth == 0 && (!ancestors.is_empty() || name != "syrox")) {
+            return Err("invalid Cargo runtime tree".into());
+        }
+        ancestors.truncate(depth);
+        if let Some(&parent) = ancestors.last() {
+            dependencies.insert((parent, id));
+        }
+        ancestors.push(id);
+        selected.insert(id, source);
     }
-    let cargo_lock: toml::Value = toml::from_str(&fs::read_to_string("Cargo.lock")?)?;
+    let root = *ancestors
+        .first()
+        .ok_or("empty Cargo runtime tree")?;
+    Ok(RuntimeGraph {
+        root,
+        packages: selected,
+        edges: dependencies,
+    })
+}
+
+fn cargo_inventory(directory: &Path, target: &str, commit: &str) -> Result<CargoInventory> {
+    let metadata = cargo_metadata(target)?;
+    let RuntimeGraph {
+        root,
+        packages: selected,
+        edges: dependencies,
+    } = runtime_graph(&metadata, target)?;
+    let workspace = Path::new(
+        metadata["workspace_root"]
+            .as_str()
+            .ok_or("missing Cargo workspace root")?,
+    );
+    let cargo_lock: toml::Value =
+        toml::from_str(&fs::read_to_string(workspace.join("Cargo.lock"))?)?;
     let mut ids = BTreeMap::new();
     let mut packages = Vec::new();
-    for (index, id) in selected.iter().enumerate() {
-        let source = all
-            .iter()
-            .find(|package| package["id"] == *id)
-            .ok_or("missing selected package")?;
+    for (index, (id, source)) in selected.into_iter().enumerate() {
         let name = text(source, "name")?;
         let version = text(source, "version")?;
         let license = text(source, "license")?;
@@ -198,16 +242,26 @@ pub(super) fn core(directory: &Path, target: &str) -> Result {
             return Err(format!("unresolved release license: {name}").into());
         }
         let spdx = format!("SPDXRef-Cargo-{index}");
-        ids.insert(id.clone(), spdx.clone());
+        ids.insert(id, spdx.clone());
         let manifest = PathBuf::from(text(source, "manifest_path")?);
-        legal_files(
-            manifest
-                .parent()
-                .ok_or("invalid crate manifest")?,
-            &directory
-                .join("licenses")
-                .join(format!("{name}-{version}")),
-        )?;
+        let crate_dir = manifest
+            .parent()
+            .ok_or("invalid crate manifest")?;
+        let licenses = directory
+            .join("licenses")
+            .join(format!("{name}-{version}"));
+        legal_files(crate_dir, &licenses)?;
+        if name == "aws-lc-sys" {
+            // The crate ships AWS-LC and Fiat sources alongside its Rust bindings.
+            for native in ["aws-lc", "aws-lc/third_party/fiat"] {
+                let dest = licenses.join(native);
+                fs::create_dir_all(&dest)?;
+                copy_license(
+                    &crate_dir.join(native).join("LICENSE"),
+                    &dest.join("LICENSE"),
+                )?;
+            }
+        }
         let mut entry = if source["source"].is_null() {
             package(
                 &spdx,
@@ -273,18 +327,50 @@ pub(super) fn core(directory: &Path, target: &str) -> Result {
         ));
         packages.push(entry);
     }
+    let root = ids[root].clone();
     let mut relations = vec![relation(
         "SPDXRef-DOCUMENT",
         "DESCRIBES",
-        &ids[&text(root, "id")?],
+        &root,
     )];
     for (parent, child) in dependencies {
-        relations.push(relation(
-            &ids[&parent],
-            "DEPENDS_ON",
-            &ids[&child],
-        ));
+        relations.push(relation(&ids[parent], "DEPENDS_ON", &ids[child]));
     }
+    Ok(CargoInventory {
+        root,
+        packages,
+        relations,
+    })
+}
+
+pub(super) fn core(directory: &Path, target: &str) -> Result {
+    if ![
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+    ]
+    .contains(&target)
+    {
+        return Err("unsupported release platform".into());
+    }
+    let os = fs::read_to_string("/etc/os-release")?;
+    if !os
+        .lines()
+        .any(|line| matches!(line, "ID=ubuntu" | "ID=\"ubuntu\""))
+        || !os
+            .lines()
+            .any(|line| matches!(line, "VERSION_ID=24.04" | "VERSION_ID=\"24.04\""))
+    {
+        return Err(
+            "core release preflight requires the qualified Ubuntu 24.04 build runner".into(),
+        );
+    }
+    let commit = output("git", &["rev-parse", "HEAD"])?;
+    let commit = commit.trim();
+    let CargoInventory {
+        root,
+        mut packages,
+        mut relations,
+    } = cargo_inventory(directory, target, commit)?;
     // These static native libraries come from the build runner, not Cargo.
     // Record the exact installed package versions and preserve their copyright files.
     let gcc_archive = output("gcc", &["-print-file-name=libgcc.a"])?;
@@ -393,11 +479,7 @@ pub(super) fn core(directory: &Path, target: &str) -> Result {
             .ok_or("missing native inventory entry")?["sourceInfo"] = json!(format!(
             "Static runtime objects from {source_name}={source_version}; exact signed-index source and package archives accompany this release."
         ));
-        relations.push(relation(
-            &ids[&text(root, "id")?],
-            "DEPENDS_ON",
-            &id,
-        ));
+        relations.push(relation(&root, "DEPENDS_ON", &id));
         let copyright = Path::new("/usr/share/doc")
             .join(docs)
             .join("copyright");
@@ -428,11 +510,7 @@ pub(super) fn core(directory: &Path, target: &str) -> Result {
         &format!("pkg:generic/rust-lang/rust@{rust_version}?component=std"),
     ));
     packages.last_mut().ok_or("missing Rust runtime entry")?["externalRefs"].as_array_mut().ok_or("missing Rust identity")?.push(json!({"referenceCategory":"SECURITY","referenceType":"cpe23Type","referenceLocator":format!("cpe:2.3:a:rust-lang:rust:{rust_version}:*:*:*:*:*:*:*")}));
-    relations.push(relation(
-        &ids[&text(root, "id")?],
-        "DEPENDS_ON",
-        rust_id,
-    ));
+    relations.push(relation(&root, "DEPENDS_ON", rust_id));
     let sysroot = output("rustc", &["--print", "sysroot"])?;
     legal_files(
         &Path::new(sysroot.trim()).join("share/doc/rust"),
@@ -805,6 +883,41 @@ pub(super) fn checksums(directory: &Path) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_graph_tracks_the_release_tls_provider() -> Result {
+        for target in [
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+        ] {
+            let metadata = cargo_metadata(target)?;
+            let graph = runtime_graph(&metadata, target)?;
+            assert_eq!(graph.packages[graph.root]["name"], "syrox");
+            assert!(
+                graph
+                    .packages
+                    .values()
+                    .all(|p| p["name"] != "ring")
+            );
+            for (from, to) in [
+                ("rustls", "aws-lc-rs"),
+                ("rustls-webpki", "aws-lc-rs"),
+                ("aws-lc-rs", "aws-lc-sys"),
+            ] {
+                assert!(
+                    graph
+                        .edges
+                        .iter()
+                        .any(
+                            |(parent, child)| graph.packages[parent]["name"] == from
+                                && graph.packages[child]["name"] == to
+                        ),
+                    "{target}: {from} -> {to}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn unknown_matching_and_licenses_never_become_a_safe_release() {
         assert!(validate_sbom(&json!({"spdxVersion":"SPDX-2.3", "packages":[]})).is_err());

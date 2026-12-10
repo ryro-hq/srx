@@ -33,7 +33,7 @@ tempfile = "=3.27.0"
 microsandbox = { version = "=0.7.3", default-features = false, features = ["local", "net"] }
 flate2 = "=1.1.11"
 tempfile = "=3.27.0"
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "signal", "macros"] }
 
 [lints]
