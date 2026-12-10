@@ -3,6 +3,7 @@ all-features = true
 targets = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
 
 [advisories]
+unmaintained = "all"
 yanked = "deny"
 # Microsandbox =0.7.3 is a development-only dependency and requires bincode 2.
 # This informational maintenance advisory has no patched release. Track it
