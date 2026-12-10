@@ -64,10 +64,10 @@ missing_panics_doc = "allow"
 
 # Authentication repeatedly hashes retained inputs under fixed startup budgets.
 # Keep the crypto implementation optimized in development as in release builds.
-[profile.dev.package."sha2:0.11.0"]
+[profile.dev.package."sha2:0.11.3"]
 opt-level = 3
 
-[profile.test.package."sha2:0.11.0"]
+[profile.test.package."sha2:0.11.3"]
 opt-level = 3
 
 # Keep local preparation within the minimum product environment.

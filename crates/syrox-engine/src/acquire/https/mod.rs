@@ -429,7 +429,7 @@ async fn download_https(
     // Choose a provider per connection, independent of Cargo feature unification
     // and any process-global provider installed by an embedding application.
     let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|_| HttpsError::Transport)?
@@ -674,7 +674,7 @@ mod tests {
         let certificate = issued.cert.der().clone();
         // Use the same explicit provider as production, including VM builds.
         let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()
