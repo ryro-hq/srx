@@ -4,6 +4,7 @@ use super::{
     Expression, ExpressionKind, ItemId, MatchArm, Path, Pattern, Primitive, ResolvedTarget, Span,
     StatementKind, StringLiteral, StringPart, StructField, StructInfo, Ty, Type,
 };
+use crate::diagnostic::Diagnostic;
 
 impl Checker<'_> {
     fn check_memoize(&mut self, value: &Expression, expected: Option<&Ty>, context: Context) -> Ty {
@@ -876,10 +877,38 @@ impl Checker<'_> {
                 let _ = declaration;
             } else {
                 self.check_expr(&field.value, None, context, true);
-                self.error(
+                let structure = &info.declaration.name;
+                let mut diagnostic = Diagnostic::error(
                     format!("unknown field `{}`", field.name.text),
                     field.name.span,
+                )
+                .with_related(
+                    structure.span,
+                    format!("`{}` is declared here", structure.text),
                 );
+                if declared.is_empty() {
+                    diagnostic = diagnostic.with_note(format!(
+                        "Remove this field: `{}` has no fields.",
+                        structure.text
+                    ));
+                } else {
+                    let fields = declared
+                        .keys()
+                        .take(8)
+                        .map(|name| format!("`{name}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let more = if declared.len() > 8 {
+                        ", …"
+                    } else {
+                        ""
+                    };
+                    diagnostic = diagnostic.with_note(format!(
+                        "Fields of `{}`: {fields}{more}. Check the spelling or remove this field.",
+                        structure.text
+                    ));
+                }
+                self.push_diagnostic(diagnostic);
             }
         }
         for gap in gaps {
@@ -891,7 +920,13 @@ impl Checker<'_> {
                 && field.default.is_none()
                 && !seen.contains(&name)
             {
-                self.error(format!("missing field `{name}`"), path.span);
+                self.push_diagnostic(
+                    Diagnostic::error(format!("missing field `{name}`"), path.span)
+                        .with_related(field.name.span, "required field declared here")
+                        .with_note(format!(
+                            "Provide a value for `{name}` in this record."
+                        )),
+                );
             }
         }
         ty
@@ -1154,8 +1189,6 @@ impl Checker<'_> {
                     return result;
                 }
             }
-            let trace = self.static_descriptions.join(" -> ");
-            let requested = super::specialization::constant_description(&constant, self);
             let alternatives = arms
                 .iter()
                 .map(|arm| match &arm.pattern {
@@ -1174,10 +1207,7 @@ impl Checker<'_> {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            self.error(
-                format!("static match has no applicable case: {trace}; requested {requested}; alternatives: {alternatives}"),
-                self.static_calls.first().copied().unwrap_or(value.span),
-            );
+            self.static_match_miss(value.span, &constant, &alternatives);
             return Ty::Error;
         }
         let baseline = self.body.bindings.clone();

@@ -3,6 +3,7 @@ use super::{
     BTreeMap, BTreeSet, Eval, Evaluator, Halt, ItemId, LocalId, PrimitiveValue, Span, Ty, Value,
 };
 use crate::{
+    diagnostic::Diagnostic,
     source::SourceDomainId,
     syntax::{Primitive, Type, TypeKind},
 };
@@ -461,10 +462,42 @@ impl Evaluator<'_> {
                     .iter()
                     .any(|f| f.key.as_ref().unwrap_or(&f.name.text) == key)
                 {
-                    return self.fail(
-                        span,
+                    let mut diagnostic = Diagnostic::error(
                         format!("{path}.{key}: unknown configuration field"),
+                        span,
+                    )
+                    .with_related(
+                        declaration.name.span,
+                        "configuration schema declared here",
                     );
+                    let keys = declaration
+                        .fields
+                        .iter()
+                        .take(8)
+                        .map(|field| {
+                            format!(
+                                "`{}`",
+                                field.key.as_ref().unwrap_or(&field.name.text)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if keys.is_empty() {
+                        diagnostic =
+                            diagnostic.with_note("Remove the field; this schema accepts no keys.");
+                    } else {
+                        let more = if declaration.fields.len() > 8 {
+                            ", …"
+                        } else {
+                            ""
+                        };
+                        diagnostic = diagnostic.with_note(format!(
+                            "Check the spelling or remove the field. Keys in `{}`: {keys}{more}.",
+                            declaration.name.text
+                        ));
+                    }
+                    self.push_diagnostic(diagnostic);
+                    return Err(Halt);
                 }
             }
         }
@@ -490,10 +523,17 @@ impl Evaluator<'_> {
                     depth + 1,
                 )?
             } else {
-                return self.fail(
-                    span,
-                    format!("{field_path}: missing configuration field"),
+                self.push_diagnostic(
+                    Diagnostic::error(
+                        format!("{field_path}: missing configuration field"),
+                        span,
+                    )
+                    .with_related(field.name.span, "required field declared here")
+                    .with_note(format!(
+                        "Add the `{key}` key to the configuration."
+                    )),
                 );
+                return Err(Halt);
             };
             fields.push((field.name.text.clone(), value));
         }

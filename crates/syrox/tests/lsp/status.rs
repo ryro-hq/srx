@@ -94,11 +94,30 @@ fn status_tracks_versions_without_confusing_errors_or_unrelated_buffers_with_cov
 #[test]
 fn unavailable_graph_reports_syntax_and_recovers_after_explicit_reload() {
     let directory = tempfile::tempdir().unwrap();
-    let main = "inputs { dep = \"path:./missing\"; } fn answer() {}";
-    std::fs::write(directory.path().join("main.srx"), main).unwrap();
-    let uri = uri(&directory.path().join("main.srx"));
-    let mut client = Client::new(directory.path(), "utf-16");
+    let project = directory.path().join("project");
+    let catalog = directory.path().join("srx-pkgs");
+    std::fs::create_dir(&project).unwrap();
+    let main = "inputs { dep = \"path:../srx-pkgs\"; } fn answer() {}";
+    std::fs::write(project.join("main.srx"), main).unwrap();
+    // A client may encode an unreserved character in a local document URI.
+    let uri = uri(&project.join("main.srx")).replace("main.srx", "%6dain.srx");
+    let mut client = Client::new(&project, "utf-16");
     client.open(&uri, main);
+    let failure = client.wait(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == uri
+            && message["params"]["diagnostics"][0]["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("input `dep` directory does not exist"))
+    });
+    let literal = r#""path:../srx-pkgs""#;
+    let start = main.find(literal).unwrap();
+    assert_eq!(
+        failure["params"]["diagnostics"][0]["range"],
+        json!({
+            "start": position(main, start), "end": position(main, start + literal.len())
+        })
+    );
     let unavailable = status(&client, "unavailable", 1);
     assert_eq!(unavailable["lockObservation"], Value::Null);
     assert_eq!(document(&unavailable, &uri)["coverage"], "syntax");
@@ -106,18 +125,42 @@ fn unavailable_graph_reports_syntax_and_recovers_after_explicit_reload() {
         client.request("syrox/projectStatus", json!({}))["result"],
         unavailable
     );
-    assert!(!directory.path().join("Syrox.lock").exists());
-    std::fs::create_dir(directory.path().join("missing")).unwrap();
-    std::fs::write(
-        directory.path().join("missing/main.srx"),
-        "pub fn loaded() {}",
-    )
-    .unwrap();
+    // The loader saw the saved locator. Its offsets do not describe an edited buffer.
+    let edited = "fn answer() {}";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":edited}]}),
+    );
+    status(&client, "pending", 2);
+    assert_eq!(
+        client.diagnostics(&uri, 2)["params"]["diagnostics"],
+        json!([])
+    );
+    status(&client, "unavailable", 2);
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":main}]}),
+    );
+    status(&client, "unavailable", 3);
+    assert!(!project.join("Syrox.lock").exists());
+    std::fs::create_dir(&catalog).unwrap();
+    std::fs::write(catalog.join("main.srx"), "pub fn loaded() {}").unwrap();
+    let locked = Command::new(env!("CARGO_BIN_EXE_srx"))
+        .args(["--std", "none", "project", "lock"])
+        .arg(&catalog)
+        .output()
+        .unwrap();
+    assert!(locked.status.success(), "{locked:?}");
     client.notify(
         "workspace/didChangeWatchedFiles",
         json!({"changes":[{
             "uri":uri,"type":2
         }]}),
+    );
+    status(&client, "pending", 4);
+    assert_eq!(
+        client.diagnostics(&uri, 3)["params"]["diagnostics"],
+        json!([])
     );
     // A semantic request is the existing barrier used by the external clients.
     let symbols = client.request(
@@ -127,8 +170,12 @@ fn unavailable_graph_reports_syntax_and_recovers_after_explicit_reload() {
     assert_eq!(symbols["result"][0]["name"], "answer");
     let ready = client.request("syrox/projectStatus", json!({}));
     assert_eq!(ready["result"]["state"], "semantic");
-    assert_eq!(ready["result"]["generation"], 2);
+    assert_eq!(ready["result"]["generation"], 4);
     assert_eq!(ready["result"]["lockObservation"], "missing");
+    assert_eq!(
+        document(&ready["result"], &uri)["coverage"],
+        "semantic"
+    );
     client.stop();
 }
 

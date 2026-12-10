@@ -10,9 +10,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, mpsc::SyncSender};
 
 use syrox_engine::{
-    project::CheckConfiguration, project::ProjectAnalysis, project::ProjectAnalysisLockStatus,
-    project::ProjectAnalysisSnapshot, project::open_project_analysis_with,
+    project::ProjectAnalysis,
+    project::ProjectAnalysisLockStatus,
+    project::ProjectAnalysisSnapshot,
+    project::open_project_analysis_with,
     project::open_standard_library_analysis_with,
+    project::{CheckConfiguration, CheckFailure, InputSite, ProjectOperationError},
 };
 use syrox_lang::{
     analysis::AnalysisCancellation, analysis::AnalysisSnapshot, analysis::SemanticAnalysis,
@@ -45,6 +48,7 @@ pub(super) struct ResultSet {
     pub paths: BTreeMap<SourceId, String>,
     pub lock_status: ProjectAnalysisLockStatus,
     pub metadata_truncated: bool,
+    pub input_site: Option<InputSite>,
 }
 
 impl ResultSet {
@@ -115,6 +119,7 @@ enum WorkspaceState {
     Failed {
         reload: u64,
         error: String,
+        site: Option<InputSite>,
     },
 }
 
@@ -146,6 +151,27 @@ impl WorkspaceState {
             },
             Err(error) => Self::Failed {
                 reload: job.reload,
+                site: match &error {
+                    ProjectOperationError::Check(
+                        CheckFailure::MissingInputDirectory {
+                            site,
+                            ..
+                        }
+                        | CheckFailure::UnsupportedLocator {
+                            site,
+                            ..
+                        }
+                        | CheckFailure::MissingChildLock {
+                            site,
+                            ..
+                        }
+                        | CheckFailure::InvalidChildLock {
+                            site,
+                            ..
+                        },
+                    ) => Some(site.clone()),
+                    _ => None,
+                },
                 error: error.to_string(),
             },
         };
@@ -157,25 +183,45 @@ impl WorkspaceState {
                 workspace,
                 ..
             } => {
+                // Keep the client's spelling in replies and overlay lookups.
+                // Prefer an exact open URI when two documents name one file.
+                let aliases: BTreeMap<_, _> = job
+                    .documents
+                    .document_names()
+                    .filter_map(|uri| {
+                        let disk = super::local_file_uri(uri)?;
+                        (disk != uri && job.documents.document(&disk).is_none())
+                            .then_some((disk, uri))
+                    })
+                    .collect();
                 let paths = workspace
                     .project
                     .snapshot()
                     .source_paths()
                     .iter()
-                    .filter_map(|(id, path)| file_uri(path).map(|uri| (*id, uri)))
+                    .filter_map(|(id, path)| {
+                        let disk = file_uri(path)?;
+                        let uri = aliases
+                            .get(&disk)
+                            .map_or(disk, |alias| (*alias).to_owned());
+                        Some((*id, uri))
+                    })
                     .collect();
                 let synchronized = workspace.synchronize_overlays(job, &paths);
                 let snapshot = workspace.project.snapshot();
                 SynchronizedJob {
                     paths,
                     lock_status: snapshot.lock_status(),
+                    input_site: None,
                     snapshot: synchronized.map(|()| snapshot),
                 }
             }
             Self::Failed {
                 error,
+                site,
                 ..
             } => SynchronizedJob {
+                input_site: site.clone(),
                 paths: BTreeMap::new(),
                 lock_status: ProjectAnalysisLockStatus::Unchecked,
                 snapshot: Err(error.clone()),
@@ -243,6 +289,7 @@ impl ReadyWorkspace {
 }
 
 struct SynchronizedJob {
+    input_site: Option<InputSite>,
     snapshot: Result<ProjectAnalysisSnapshot, String>,
     paths: BTreeMap<SourceId, String>,
     lock_status: ProjectAnalysisLockStatus,
@@ -276,6 +323,7 @@ impl SynchronizedJob {
             });
         ResultSet {
             generation: job.generation,
+            input_site: self.input_site,
             analysis,
             paths: self.paths,
             lock_status: self.lock_status,
@@ -340,6 +388,7 @@ mod tests {
         let WorkspaceState::Failed {
             reload,
             error,
+            ..
         } = state
         else {
             panic!("missing project must fail")

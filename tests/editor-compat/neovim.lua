@@ -1,17 +1,24 @@
 local fixture = assert(vim.env.SRX_LSP_FIXTURE, "set SRX_LSP_FIXTURE")
 local cases = vim.json.decode(table.concat(vim.fn.readfile(fixture .. "/case.json"), "\n"))
-local root = vim.fn.tempname()
+local temp = vim.fn.tempname()
+local root = temp .. "/project"
 
 local function run()
-  local project = fixture .. "/project"
-  for _, input in ipairs(vim.fn.globpath(project, "**/*.srx", false, true)) do
-    local output = root .. input:sub(#project + 1)
-    vim.fn.mkdir(vim.fs.dirname(output), "p")
-    assert(vim.uv.fs_copyfile(input, output))
+  vim.fn.mkdir(temp, "p")
+  local function copy(name)
+    local result = vim.system({ "cp", "-R", "--", fixture .. "/" .. name, temp }):wait(10000)
+    assert(result.code == 0, result.stderr)
+  end
+  copy("project")
+  if cases.catalog then
+    copy("srx-pkgs")
   end
 
+  local srx = assert(vim.env.SRX_BIN)
+  local formatted = vim.system({ srx, "fmt", root .. "/main.srx" }, { text = true }):wait(5000)
+  assert(formatted.code == 0, formatted.stderr)
   vim.opt.runtimepath:prepend(vim.fn.getcwd())
-  require("syrox").setup({ cmd = { assert(vim.env.SRX_BIN), "lsp" } })
+  require("syrox").setup({ cmd = { srx, "lsp" } })
   vim.cmd.edit(vim.fn.fnameescape(root .. "/main.srx"))
   local buffer = vim.api.nvim_get_current_buf()
   assert(vim.bo[buffer].filetype == "syrox")
@@ -44,10 +51,21 @@ local function run()
 
   local completion = request("completion", cases.completion)
   for _, label in ipairs(cases.completion.labels) do
-    assert(vim.iter(completion.items):any(function(item) return item.label == label end), label)
+    assert(vim.iter(completion.items):any(function(item)
+      return item.label == label and (not cases.completion.detail
+        or (item.detail and item.detail:find(cases.completion.detail, 1, true)))
+    end), label)
   end
   local definition = request("definition", cases.definition)
-  assert(definition.uri == vim.uri_from_fname(root .. "/" .. cases.definition.file), vim.inspect(definition))
+  local file = vim.uri_to_fname(definition.uri)
+  assert(vim.fs.normalize(file) == vim.fs.normalize(root .. "/" .. cases.definition.file), vim.inspect(definition))
+  if cases.definition.declaration then
+    local start, finish = definition.range.start, definition.range["end"]
+    local line = vim.fn.readfile(file)[start.line + 1]
+    assert(start.line == finish.line and line:sub(start.character + 1, finish.character) == cases.definition.declaration)
+  end
+  local hover = request("hover", cases.hover)
+  assert(hover.contents.value:find(cases.hover.text, 1, true), vim.inspect(hover))
   local virtual = request("definition", cases.virtualSource)
   assert(virtual.uri:match("^syrox%-source:"))
   assert(vim.lsp.util.show_document(virtual, client.offset_encoding, { focus = true }), "open virtual std")
@@ -55,23 +73,34 @@ local function run()
   assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find(cases.virtualSource.text, 1, true))
 
   vim.api.nvim_set_current_buf(buffer)
-  local row, column = find(cases.diagnostic.before)
-  vim.api.nvim_buf_set_text(buffer, row, column, row, column + #cases.diagnostic.before, { cases.diagnostic.after })
-  assert(vim.wait(10000, function()
-    return vim.iter(vim.diagnostic.get(buffer)):any(function(item)
-      return item.code == "srx.type-check" and item.message:find(cases.diagnostic.text, 1, true)
-    end)
-  end), "missing semantic diagnostic")
-  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
-  assert(vim.wait(10000, function() return #vim.diagnostic.get(buffer) == 0 end), "stale diagnostic")
+  local edits = { cases.diagnostic }
+  vim.list_extend(edits, cases.additionalDiagnostics or {})
+  for _, expected in ipairs(edits) do
+    local row, column = find(expected.before)
+    vim.api.nvim_buf_set_text(buffer, row, column, row, column + #expected.before, { expected.after })
+    assert(vim.wait(10000, function()
+      return vim.iter(vim.diagnostic.get(buffer)):any(function(item)
+        return item.code == "srx.type-check" and item.message:find(expected.text, 1, true)
+          and (not expected.hint or item.message:find(expected.hint, 1, true))
+      end)
+    end), "missing semantic diagnostic: " .. expected.text)
+    vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
+    assert(vim.wait(10000, function() return #vim.diagnostic.get(buffer) == 0 end), "stale diagnostic")
+  end
 
   assert(client:supports_method("textDocument/formatting"))
   vim.lsp.buf.format({ bufnr = buffer, id = client.id, timeout_ms = 5000 })
-  assert(vim.tbl_contains(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), cases.formattedLine), "document was not formatted")
-  print("Neovim: diagnostics, completion, navigation, formatting and virtual std passed")
+  local actual = vim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+  assert(vim.tbl_contains(actual, cases.formattedLine), "document was not formatted")
+  assert(table.concat(actual, "\n") .. (vim.bo[buffer].endofline and "\n" or "") == formatted.stdout, "formatting must match srx fmt")
+  local again = client:request_sync("textDocument/formatting", {
+    textDocument = { uri = uri }, options = { tabSize = 4, insertSpaces = true },
+  }, 5000, buffer)
+  assert(again and not again.err and #again.result == 0, "formatting must be idempotent")
+  print("Neovim (" .. (cases.catalog and "catalog" or "local") .. "): diagnostics, completion, hover, navigation, formatting and virtual std passed")
 end
 
 local ok, err = xpcall(run, debug.traceback)
 for _, client in ipairs(vim.lsp.get_clients({ name = "syrox" })) do client:stop(true) end
-vim.fn.delete(root, "rf")
+vim.fn.delete(temp, "rf")
 if not ok then vim.api.nvim_err_writeln(err); vim.cmd("cquit 1") else vim.cmd("qa!") end

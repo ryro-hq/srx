@@ -247,13 +247,35 @@ impl Evaluator<'_> {
                 }
             };
             if !accepted {
-                return self.fail(
-                    span,
+                let mut diagnostic = Diagnostic::error(
                     format!(
                         "value does not satisfy refinement on `{}`",
                         declaration.name.text
                     ),
+                    span,
+                )
+                .with_related(
+                    refinement.span,
+                    "required refinement declared here",
                 );
+                if let RefinementKind::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = &refinement.kind
+                {
+                    let operator = if *inclusive {
+                        "..="
+                    } else {
+                        ".."
+                    };
+                    diagnostic = diagnostic.with_note(format!(
+                        "Use a value in the range {} {operator} {}.",
+                        start.value, end.value
+                    ));
+                }
+                self.push_diagnostic(diagnostic);
+                return Err(Halt);
             }
         }
         Ok(())

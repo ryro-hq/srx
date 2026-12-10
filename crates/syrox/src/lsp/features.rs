@@ -3,8 +3,8 @@ use std::io::{self, Write};
 use serde_json::{Value, json};
 use syrox_lang::{
     analysis::AnalysisCancellation, analysis::SemanticAnalysis, checker::Ty,
-    diagnostic::Diagnostic, diagnostic::Severity, line_index::LineIndex,
-    line_index::PositionEncoding, source::Span,
+    diagnostic::Diagnostic, diagnostic::DiagnosticCode, diagnostic::Severity,
+    line_index::LineIndex, line_index::PositionEncoding, source::Span,
 };
 
 use super::{Server, document_uri, position, transport, worker};
@@ -17,6 +17,12 @@ impl Server {
     ) -> io::Result<()> {
         let snapshot = self.host.snapshot();
         let cancellation = AnalysisCancellation::default();
+        let input_error = result.and_then(|result| {
+            let site = result.input_site.as_ref()?;
+            let message = result.analysis.as_ref().err()?;
+            let saved = super::file_uri(std::path::Path::new(site.source.name()))?;
+            Some((saved, site, message))
+        });
         for uri in snapshot.document_names() {
             let document = snapshot
                 .document(uri)
@@ -78,6 +84,14 @@ impl Server {
                         .iter()
                         .map(|diagnostic| diagnostic_json(diagnostic, lines, self.encoding)),
                 );
+            }
+            if let Some((saved, site, message)) = &input_error
+                && super::local_file_uri(uri).as_deref() == Some(saved.as_str())
+                && site.source.text() == document.source().text()
+            {
+                let diagnostic = Diagnostic::error(message.as_str(), site.span)
+                    .with_code(DiagnosticCode::Resolution);
+                diagnostics.push(diagnostic_json(&diagnostic, lines, self.encoding));
             }
             diagnostics.sort_by_key(Value::to_string);
             diagnostics.dedup();

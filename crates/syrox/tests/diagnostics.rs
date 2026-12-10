@@ -103,3 +103,140 @@ fn operational_commands_report_source_locations_before_realization() {
         assert!(!project.join("data").exists());
     }
 }
+
+#[test]
+fn import_and_lock_diagnostics_explain_how_to_restore_the_project_graph() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let project = root.join("project");
+    let catalog = root.join("srx-pkgs");
+    fs::create_dir(&project).unwrap();
+    let run = |directory: &std::path::Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_srx"))
+            .current_dir(directory)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let fail = |args: &[&str], expected: &[&str]| {
+        let output = run(&project, args);
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).unwrap();
+        for pattern in expected {
+            assert!(
+                error.contains(pattern),
+                "{pattern:?} missing from {error}"
+            );
+        }
+    };
+    fs::write(
+        project.join("main.srx"),
+        "inputs {\n    pkgs = \"path:../srx-pkgs\";\n}\n",
+    )
+    .unwrap();
+    fail(
+        &["project", "check", "."],
+        &[
+            "main.srx:2:12-2:30",
+            "input `pkgs` directory does not exist",
+            "update the locator or check out the input",
+        ],
+    );
+    fs::create_dir(&catalog).unwrap();
+    fs::write(catalog.join("main.srx"), "").unwrap();
+    fail(
+        &["project", "check", "."],
+        &[
+            "main.srx:2:12-",
+            "has no Syrox.lock",
+            "in the child project first",
+        ],
+    );
+    assert!(
+        run(&catalog, &["project", "lock", "."])
+            .status
+            .success()
+    );
+    assert!(
+        run(&project, &["project", "lock", "."])
+            .status
+            .success()
+    );
+    fs::write(
+        catalog.join("main.srx"),
+        "// intentional catalog edit\n",
+    )
+    .unwrap();
+    fail(
+        &["project", "check", "."],
+        &[
+            "main.srx:2:12-",
+            "child project",
+            "drifted from Syrox.lock",
+            "if they are intentional",
+        ],
+    );
+    assert!(
+        run(&catalog, &["project", "lock", "."])
+            .status
+            .success()
+    );
+    fail(
+        &["project", "lock", ".", "--check"],
+        &[
+            "Syrox.lock no longer matches",
+            "lock any updated local child first",
+        ],
+    );
+}
+
+#[test]
+fn configuration_diagnostics_name_external_keys_and_the_srx_schema() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::create_dir(root.join("assets")).unwrap();
+    fs::write(
+        root.join("main.srx"),
+        r#"struct Settings { #[key("display-name")] name: ConfigText; }
+fn configuration() -> Settings {
+    std::toml::decode<Settings>(std::files::read_text("assets/site.toml"))
+}
+outputs { settings: Settings = configuration(); }
+"#,
+    )
+    .unwrap();
+    for (contents, checks) in [
+        (
+            "display-nam = \"web\"\n",
+            [
+                "assets/site.toml:1:1: $.display-nam",
+                "unknown configuration field",
+                "Keys in `Settings`: `display-name`",
+            ],
+        ),
+        (
+            "",
+            [
+                "$.display-name",
+                "missing configuration field",
+                "Add the `display-name` key",
+            ],
+        ),
+    ] {
+        fs::write(root.join("assets/site.toml"), contents).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_srx"))
+            .current_dir(root)
+            .args(["project", "check", "."])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("main.srx:3:5"), "{error}");
+        for expected in checks {
+            assert!(
+                error.contains(expected),
+                "{expected:?} missing from {error}"
+            );
+        }
+    }
+}

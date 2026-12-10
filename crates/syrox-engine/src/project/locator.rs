@@ -1,9 +1,12 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use syrox_lang::{syntax::ItemKind, syntax::ParsedSources, syntax::StringPart};
+use syrox_lang::{
+    source::{Source, Span},
+    syntax::{ItemKind, ParsedSources, StringPart},
+};
 
-use super::CheckFailure;
+use super::{CheckFailure, InputSite};
 
 pub(super) struct InputLocator {
     pub(super) name: String,
@@ -11,10 +14,36 @@ pub(super) struct InputLocator {
     pub(super) modules: bool,
     pub(super) child: bool,
     pub(super) github: Option<crate::acquire::github::GithubLocator>,
+    span: Span,
+}
+
+impl InputLocator {
+    pub(super) fn site(&self, source: &Source) -> InputSite {
+        InputSite::new(source, self.span)
+    }
+
+    pub(super) fn directory_error(
+        &self,
+        source: &Source,
+        path: PathBuf,
+        error: CheckFailure,
+    ) -> CheckFailure {
+        if matches!(&error, CheckFailure::Inspect { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+        {
+            CheckFailure::MissingInputDirectory {
+                site: self.site(source),
+                name: self.name.clone(),
+                path,
+            }
+        } else {
+            error
+        }
+    }
 }
 
 pub(super) fn root_input_locators(
     parsed: &ParsedSources,
+    source: &Source,
 ) -> Result<Vec<InputLocator>, CheckFailure> {
     let mut names = HashSet::new();
     let mut locators = Vec::new();
@@ -35,6 +64,7 @@ pub(super) fn root_input_locators(
             }
             let locator = decode_plain_string(&input.value).ok_or_else(|| {
                 CheckFailure::UnsupportedLocator {
+                    site: InputSite::new(source, input.value.span),
                     name: input.name.text.clone(),
                     locator: input.value.source.clone(),
                 }
@@ -48,6 +78,7 @@ pub(super) fn root_input_locators(
                     github: Some(crate::acquire::github::GithubLocator::parse(
                         &locator,
                     )?),
+                    span: input.value.span,
                 });
                 continue;
             }
@@ -60,6 +91,7 @@ pub(super) fn root_input_locators(
                     (relative, true, false)
                 } else {
                     return Err(CheckFailure::UnsupportedLocator {
+                        site: InputSite::new(source, input.value.span),
                         name: input.name.text.clone(),
                         locator,
                     });
@@ -84,6 +116,7 @@ pub(super) fn root_input_locators(
                 modules,
                 child,
                 github: None,
+                span: input.value.span,
             });
         }
     }

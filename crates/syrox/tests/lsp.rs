@@ -18,6 +18,8 @@ use url::Url;
 
 #[path = "lsp/actions.rs"]
 mod actions;
+#[path = "lsp/catalog.rs"]
+mod catalog;
 #[path = "lsp/completion.rs"]
 mod completion;
 #[path = "lsp/configuration.rs"]
@@ -73,7 +75,25 @@ impl Client {
         standard_library: &str,
         resolve_hints: bool,
     ) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_srx"))
+        Self::with_binary(
+            env!("CARGO_BIN_EXE_srx").as_ref(),
+            root,
+            encoding,
+            watching,
+            standard_library,
+            resolve_hints,
+        )
+    }
+
+    fn with_binary(
+        binary: &std::ffi::OsStr,
+        root: &std::path::Path,
+        encoding: &str,
+        watching: bool,
+        standard_library: &str,
+        resolve_hints: bool,
+    ) -> Self {
+        let mut child = Command::new(binary)
             .args(["--std", standard_library, "lsp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -204,7 +224,12 @@ fn uri(path: &std::path::Path) -> String {
     Url::from_file_path(path).unwrap().into()
 }
 fn cursor(text: &str, needle: &str) -> Value {
-    json!({"line":0,"character":text[..text.find(needle).unwrap()].encode_utf16().count()})
+    position(text, text.find(needle).unwrap())
+}
+fn position(text: &str, offset: usize) -> Value {
+    let mut lines = text[..offset].split('\n');
+    let character = lines.next_back().unwrap().encode_utf16().count();
+    json!({"line":lines.count(),"character":character})
 }
 
 #[test]

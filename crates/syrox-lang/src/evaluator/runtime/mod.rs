@@ -248,11 +248,13 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(super) fn error(&mut self, span: Span, message: impl Into<String>) {
+        self.push_diagnostic(Diagnostic::error(message, span));
+    }
+
+    pub(super) fn push_diagnostic(&mut self, diagnostic: Diagnostic) {
         if self.diagnostics.len() < self.limits.max_diagnostics {
-            self.diagnostics.push(
-                Diagnostic::error(message, span)
-                    .with_code(crate::diagnostic::DiagnosticCode::Evaluation),
-            );
+            self.diagnostics
+                .push(diagnostic.with_code(crate::diagnostic::DiagnosticCode::Evaluation));
         }
     }
 }

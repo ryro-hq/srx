@@ -30,10 +30,7 @@ fn shared_editor_fixture_covers_configuration_and_published_recipes() {
             .find(marker["needle"].as_str().unwrap())
             .unwrap();
         let offset = usize::try_from(marker["offset"].as_u64().unwrap()).unwrap();
-        let mut lines = text[..start + offset].split('\n');
-        let character = lines.next_back().unwrap().encode_utf16().count();
-        let line = lines.count();
-        json!({"textDocument":{"uri":document},"position":{"line":line,"character":character}})
+        json!({"textDocument":{"uri":document},"position":position(&text, start + offset)})
     };
     let mut client = Client::with_options(temp.path(), "utf-16", false, "bundled");
     client.open(&document, &text);
@@ -58,6 +55,14 @@ fn shared_editor_fixture_covers_configuration_and_published_recipes() {
         .path()
         .join(cases["definition"]["file"].as_str().unwrap());
     assert_eq!(definition["result"]["uri"], uri(&recipe));
+    let hover = client.request("textDocument/hover", at("hover"));
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains(cases["hover"]["text"].as_str().unwrap()),
+        "{hover}"
+    );
     let virtual_definition = client.request("textDocument/definition", at("virtualSource"));
     let virtual_uri = virtual_definition["result"]["uri"]
         .as_str()
@@ -70,14 +75,19 @@ fn shared_editor_fixture_covers_configuration_and_published_recipes() {
             .unwrap()
             .contains(cases["virtualSource"]["text"].as_str().unwrap())
     );
-    let format = client.request(
-        "textDocument/formatting",
-        json!({"textDocument":{"uri":document},"options":{"tabSize":4,"insertSpaces":true}}),
-    );
+    let formatting =
+        json!({"textDocument":{"uri":document},"options":{"tabSize":4,"insertSpaces":true}});
+    let format = client.request("textDocument/formatting", formatting.clone());
+    let formatted = format["result"][0]["newText"].as_str().unwrap();
+    let cli = Command::new(env!("CARGO_BIN_EXE_srx"))
+        .arg("fmt")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{cli:?}");
+    assert_eq!(formatted.as_bytes(), cli.stdout);
     assert!(
-        format["result"][0]["newText"]
-            .as_str()
-            .unwrap()
+        formatted
             .lines()
             .any(|line| line == cases["formattedLine"].as_str().unwrap()),
         "{format}"
@@ -113,6 +123,14 @@ fn shared_editor_fixture_covers_configuration_and_published_recipes() {
     );
     assert_eq!(
         client.diagnostics(&document, 3)["params"]["diagnostics"],
+        json!([])
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":document,"version":4},"contentChanges":[{"text":formatted}]}),
+    );
+    assert_eq!(
+        client.request("textDocument/formatting", formatting)["result"],
         json!([])
     );
     client.stop();

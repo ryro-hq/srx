@@ -243,22 +243,31 @@ fn load_open_project_graph(
     let main_text = read_source_handle(main, &main_path, budget)?;
 
     let mut main_sources = SourceSet::new();
-    main_sources.add(main_path.display().to_string(), main_text.clone())?;
-    let parsed_main = syrox_lang::syntax::parse_sources(&main_sources).map_err(|errors| {
-        CheckFailure::Diagnostics {
-            input: main_sources,
-            errors,
+    let main_id = main_sources.add(main_path.display().to_string(), main_text.clone())?;
+    let parsed_main = match syrox_lang::syntax::parse_sources(&main_sources) {
+        Ok(parsed) => parsed,
+        Err(errors) => {
+            return Err(CheckFailure::Diagnostics {
+                input: main_sources,
+                errors,
+            });
         }
-    })?;
-    let locators = root_input_locators(&parsed_main)?;
+    };
+    let main = main_sources
+        .get(main_id)
+        .expect("retained project entry source");
+    let locators = root_input_locators(&parsed_main, main)?;
     validate_input_paths(path, &locators, budget)?;
     let mut directory_identities = HashMap::new();
     directory_identities.insert(identity(&project), path.to_path_buf());
     let mut file_identities = HashMap::new();
     file_identities.insert(main_identity, main_path);
     let loaded = load_local_inputs(
-        path,
-        &project,
+        ProjectRoot {
+            path,
+            project: &project,
+            main,
+        },
         &locators,
         &mut directory_identities,
         &mut file_identities,
@@ -287,6 +296,7 @@ fn load_open_project_graph(
         ProjectRoot {
             path,
             project: &project,
+            main,
         },
         configuration,
         budget,
@@ -308,8 +318,11 @@ fn load_open_project_graph(
 
 #[cfg(target_os = "linux")]
 fn load_local_inputs(
-    path: &Path,
-    project: &OpenedPath,
+    ProjectRoot {
+        path,
+        project,
+        main,
+    }: ProjectRoot<'_>,
     locators: &[InputLocator],
     directories: &mut HashMap<FileIdentity, PathBuf>,
     files: &mut HashMap<FileIdentity, PathBuf>,
@@ -330,7 +343,8 @@ fn load_local_inputs(
             &locator.relative,
             directories,
             budget,
-        )?;
+        )
+        .map_err(|error| locator.directory_error(main, path.join(&locator.relative), error))?;
         let name = root.name.clone();
         let relative = root.relative.clone();
         let files = walk_input(path, root, directories, files, budget)?;
@@ -350,6 +364,7 @@ fn load_local_inputs(
 struct ProjectRoot<'a> {
     path: &'a Path,
     project: &'a OpenedPath,
+    main: &'a syrox_lang::source::Source,
 }
 
 #[cfg(target_os = "linux")]
@@ -365,6 +380,7 @@ fn load_child_edges(
     ProjectRoot {
         path,
         project,
+        main,
     }: ProjectRoot<'_>,
     configuration: &CheckConfiguration,
     budget: &mut LoadBudget,
@@ -435,7 +451,8 @@ fn load_child_edges(
                 &locator.relative,
                 &child_path,
                 budget,
-            )?;
+            )
+            .map_err(|error| locator.directory_error(main, child_path.clone(), error))?;
             (child_path, opened)
         };
         let child_identity = identity(&child);
@@ -477,10 +494,11 @@ fn load_child_edges(
             configuration.standard_library.as_ref(),
         )
         .map_err(|error| CheckFailure::InvalidChildLock {
+            site: locator.site(main),
             path: child_path.clone(),
             reason: error.to_string(),
         })?;
-        let actual = verify_child_lock(&pinned, &expected)?;
+        let actual = verify_child_lock(&pinned, &expected, || locator.site(main))?;
         if locked_edge.is_some_and(|edge| edge.child_lock() != actual.digest()) {
             return Err(crate::acquire::github::GithubError::ContentMismatch.into());
         }
@@ -512,6 +530,7 @@ fn load_child_edges(
         };
         child_edges.push(
             edge.map_err(|error| CheckFailure::InvalidChildLock {
+                site: locator.site(main),
                 path: child_path.clone(),
                 reason: error.to_string(),
             })?,
@@ -764,15 +783,18 @@ fn hash_asset(
 fn verify_child_lock(
     project: &LoadedProject,
     expected: &crate::project::lock::LockManifest,
+    site: impl Fn() -> super::InputSite,
 ) -> Result<crate::project::lock::LockManifest, CheckFailure> {
     let path = project.path();
     let invalid = |reason: String| CheckFailure::InvalidChildLock {
+        site: site(),
         path: path.to_path_buf(),
         reason,
     };
     let actual = super::read_lock(project)
         .map_err(|error| invalid(error.to_string()))?
         .ok_or_else(|| CheckFailure::MissingChildLock {
+            site: site(),
             path: path.to_path_buf(),
             name: crate::project::lock::LOCK_FILE_NAME,
         })?;

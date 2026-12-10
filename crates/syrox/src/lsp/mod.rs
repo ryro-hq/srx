@@ -500,10 +500,15 @@ impl Server {
         }
         match &result.analysis {
             Ok(_) => self.publish(Some(&result), writer)?,
-            Err(error) => log(
-                writer,
-                &format!("Project analysis unavailable; local syntax remains active: {error}"),
-            )?,
+            Err(error) => {
+                if result.input_site.is_some() {
+                    self.publish(Some(&result), writer)?;
+                }
+                log(
+                    writer,
+                    &format!("Project analysis unavailable; local syntax remains active: {error}"),
+                )?;
+            }
         }
         self.latest = Some(result);
         self.publish_status(writer)?;
@@ -557,13 +562,31 @@ fn document_uri(params: &Value) -> Result<String, String> {
 fn uri_path(uri: &str) -> Option<PathBuf> {
     Url::parse(uri).ok()?.to_file_path().ok()
 }
+fn local_file_uri(uri: &str) -> Option<String> {
+    let url = Url::parse(uri).ok()?;
+    if url.scheme() != "file" || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    // An encoded slash is part of a URI segment, not a filesystem separator.
+    if url
+        .path()
+        .as_bytes()
+        .windows(3)
+        .any(|s| s.eq_ignore_ascii_case(b"%2f"))
+    {
+        return None;
+    }
+    file_uri(&url.to_file_path().ok()?)
+}
 fn file_uri(path: &Path) -> Option<String> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    Url::from_file_path(absolute).ok().map(Into::into)
+    let url = Url::from_file_path(absolute).ok()?;
+    // Clients parse their document URIs, which removes literal ".." segments.
+    Url::parse(url.as_str()).ok().map(Into::into)
 }
 fn version(params: &Value) -> Result<i32, String> {
     params["textDocument"]["version"]
@@ -588,6 +611,20 @@ fn position(value: &Value) -> Result<TextPosition, String> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn sibling_input_uri_matches_the_open_document() {
+        let parent = std::env::temp_dir();
+        let saved = parent.join("project/../srx-pkgs/main.srx");
+        let open = Url::from_file_path(parent.join("srx-pkgs/main.srx")).unwrap();
+        assert_eq!(file_uri(&saved).as_deref(), Some(open.as_str()));
+        assert_eq!(
+            local_file_uri(&open.as_str().replace("main.srx", "%6dain.srx")).as_deref(),
+            Some(open.as_str())
+        );
+        assert!(local_file_uri("file:///project%2Fmain.srx").is_none());
+        assert!(local_file_uri("file:///main.srx?revision=1").is_none());
+    }
 
     fn server() -> Server {
         Server {
@@ -632,6 +669,7 @@ mod tests {
         server
             .analyzed(
                 worker::ResultSet {
+                    input_site: None,
                     generation: 1,
                     analysis: Err("obsolete".into()),
                     paths: BTreeMap::new(),
@@ -647,6 +685,7 @@ mod tests {
         server
             .analyzed(
                 worker::ResultSet {
+                    input_site: None,
                     generation: 2,
                     analysis: Err("after shutdown".into()),
                     paths: BTreeMap::new(),
@@ -725,6 +764,7 @@ mod tests {
         server
             .analyzed(
                 worker::ResultSet {
+                    input_site: None,
                     generation: 1,
                     analysis: Err("old".into()),
                     paths: BTreeMap::new(),
@@ -738,6 +778,7 @@ mod tests {
         server
             .analyzed(
                 worker::ResultSet {
+                    input_site: None,
                     generation: 2,
                     analysis: Err("syntax-only fallback".into()),
                     paths: BTreeMap::new(),

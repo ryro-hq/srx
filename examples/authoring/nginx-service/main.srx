@@ -1,0 +1,25 @@
+inputs {
+    pkgs = "path:../srx-pkgs";
+}
+let packages = pkgs.forPlatform {
+    system = "linux-x86_64";
+    libc = "musl";
+};
+outputs {
+    os: Services = Services {
+        pkgs = [];
+        services = if packages.platform.system == "linux-x86_64" {
+            let web = packages.nginx {
+                version = "1.30.6";
+                variant = "minimal";
+            };
+            [pkgs.nginx_settings(web, {
+                        listen = 18080;
+                        proxyPass = "http://127.0.0.1:3000";
+                    })]
+        }
+        else {
+            []
+        };
+    };
+}

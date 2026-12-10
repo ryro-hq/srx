@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { position, withProject } from './support.cjs'
+import { matchesDiagnostic, position, withProject } from './support.cjs'
 
 // Exercise the plugin's public tools with a real srx subprocess; the client
 // repository's test:host separately checks registration in the packaged host.
@@ -33,21 +33,34 @@ await withProject('srx-opencode-compat-', async (root, cases) => {
     assert.deepEqual(await call('diagnostics', { path }), [])
     const completion = await call('completion', at(cases.completion))
     for (const label of cases.completion.labels) {
-      assert(completion.items.some(item => item.label === label), `missing completion: ${label}`)
+      assert(completion.items.some(item => item.label === label
+        && (!cases.completion.detail || item.detail?.includes(cases.completion.detail))), `missing completion: ${label}`)
     }
     const definition = await call('definition', at(cases.definition))
-    assert.equal(definition.uri, pathToFileURL(join(root, cases.definition.file)).href)
+    assert.equal(new URL(definition.uri).href, pathToFileURL(join(root, cases.definition.file)).href)
+    if (cases.definition.declaration) {
+      const { start, end } = definition.range
+      const target = (await readFile(new URL(definition.uri), 'utf8')).split('\n')
+      assert.equal(start.line, end.line)
+      assert.equal(target[start.line].slice(start.character, end.character), cases.definition.declaration)
+    }
+    const hover = await call('hover', at(cases.hover))
+    assert(hover.contents.value.includes(cases.hover.text), JSON.stringify(hover))
     const virtual = await call('definition', at(cases.virtualSource))
     assert.match(virtual.uri, /^syrox-source:/)
     assert((await call('source', { uri: virtual.uri })).text.includes(cases.virtualSource.text))
 
-    await writeFile(file, text.replace(cases.diagnostic.before, cases.diagnostic.after))
-    const diagnostics = await call('diagnostics', { path })
-    assert(diagnostics.some(item => item.code === 'srx.type-check' && item.message.includes(cases.diagnostic.text)))
-    await writeFile(file, text)
-    assert.deepEqual(await call('diagnostics', { path }), [])
+    for (const expected of [cases.diagnostic, ...(cases.additionalDiagnostics ?? [])]) {
+      const edited = text.replace(expected.before, expected.after)
+      assert.notEqual(text, edited, `missing fixture edit: ${expected.before}`)
+      await writeFile(file, edited)
+      const diagnostics = await call('diagnostics', { path })
+      assert(diagnostics.some(item => matchesDiagnostic(item, expected)), JSON.stringify(diagnostics))
+      await writeFile(file, text)
+      assert.deepEqual(await call('diagnostics', { path }), [])
+    }
+    console.log(`OpenCode tools (${cases.catalog ? 'catalog' : 'local'}): diagnostics, completion, hover, navigation and virtual std passed`)
   } finally {
     close()
   }
 })
-console.log('OpenCode tools: diagnostics, completion, navigation and virtual std passed')
