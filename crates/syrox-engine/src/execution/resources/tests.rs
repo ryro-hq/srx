@@ -296,6 +296,31 @@ fn secret_descriptor_roles_require_seals_and_do_not_authenticate_secret_bytes() 
         request.mounts[2].kind,
         crate::execution::configuration::MountKind::Secret
     );
+    assert_eq!(
+        request.secret_delivery,
+        crate::execution::configuration::SecretDelivery::SealedSnapshot
+    );
+    spec.mounts[2].kind = ServiceMountKind::PrivateShellFile;
+    let mut mixed = spec.clone();
+    mixed.mounts.push(ServiceMount {
+        kind: ServiceMountKind::Secret,
+        slot: 3,
+        target: "/syrox/secrets/service/other".into(),
+    });
+    assert!(matches!(
+        mixed.validate(),
+        Err(ServiceSpecError::Invalid(
+            "mixed secret delivery contracts"
+        ))
+    ));
+    assert_ne!(spec.digest().unwrap(), pin);
+    assert_eq!(
+        spec.worker_request(&descriptors)
+            .unwrap()
+            .secret_delivery,
+        crate::execution::configuration::SecretDelivery::PrivateShellFile
+    );
+    let pin = spec.digest().unwrap();
     let body = spec.canonical_bytes().unwrap();
     assert!(!String::from_utf8_lossy(&body).contains("private-content"));
     assert!(!String::from_utf8_lossy(&body).contains("private-source"));

@@ -258,6 +258,10 @@ impl Metadata {
         self.mode
     }
 
+    pub(crate) const fn owner(self) -> u32 {
+        self.owner
+    }
+
     pub(crate) fn is_trusted_directory(self) -> bool {
         // SAFETY: `geteuid` has no pointer arguments and cannot violate Rust memory safety.
         let effective_user = unsafe { libc::geteuid() };

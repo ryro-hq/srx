@@ -5,6 +5,7 @@
 //! configuration must remain immutable until execution settles.
 
 use super::{
+    credentials,
     installation::RetainedGeneration,
     launch_binding::ServicesLaunchBinding,
     manifest::{Argument, Config},
@@ -12,6 +13,7 @@ use super::{
 use crate::execution::configuration::{
     MAX_CONFIGURATION_BYTES, MAX_CONFIGURATION_DEPTH, MAX_CONFIGURATION_ENTRIES,
 };
+use crate::execution::resources::{ServiceMount, ServiceMountKind};
 use crate::platform::linux::fd::{self as linux_fd, FileType, OpenedPath};
 use crate::runtime::launch_preparation::{PreparedRuntimeLaunch, prepare_runtime_launch};
 use crate::{cancellation::Cancellation, runtime::RuntimeConfiguration, store::ContentDigest};
@@ -73,14 +75,40 @@ pub(crate) fn prepare_services_runtime(
         .iter()
         .map(|argument| render(service, argument).map(OsString::from))
         .collect::<Result<Vec<_>>>()?;
-    let environment = command
+    let mut environment = command
         .environment
         .iter()
         .map(|(name, argument)| Ok((name.clone(), render(service, argument)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
+    let names = command.credential_names();
+    let credential_directory = credentials::sandbox_directory(service);
+    if !names.is_empty() {
+        environment.insert(
+            credentials::ENVIRONMENT.into(),
+            credential_directory.clone(),
+        );
+    }
     let configuration = RuntimeConfiguration::new(service, configuration, environment)?;
     check(cancellation)?;
-    prepare_runtime_launch(closure, &argv, cwd, &configuration, cancellation).map_err(Into::into)
+    let mut prepared = prepare_runtime_launch(closure, &argv, cwd, &configuration, cancellation)?;
+    if names.is_empty() {
+        return Ok(prepared);
+    }
+    // Preparation (and recovery) only pins the paths and descriptor roles.
+    // The authenticated launcher supplies the matching descriptors at start.
+    for name in names {
+        prepared.spec.mounts.push(ServiceMount {
+            kind: ServiceMountKind::Secret,
+            slot: u16::try_from(prepared.spec.mounts.len())
+                .map_err(|_| invalid("too many credential descriptor slots"))?,
+            target: format!("{credential_directory}/{name}"),
+        });
+    }
+    prepared
+        .spec
+        .validate()
+        .map_err(|_| invalid("invalid runtime credential mounts"))?;
+    Ok(prepared)
 }
 
 pub(crate) fn prepare_bound_services_runtime(
@@ -143,7 +171,10 @@ fn render(service: &str, argument: &Argument) -> Result<String> {
         Argument::StateDirectory => Err(invalid(
             "session state is not supported by Services",
         )),
-        Argument::SecretFile(_) => Err(invalid("secrets are not supported by Services")),
+        Argument::SecretFile(name) => Ok(format!(
+            "{}/{name}",
+            credentials::sandbox_directory(service)
+        )),
         Argument::Literal(value) => Ok(value.clone()),
         Argument::File(path) => {
             // GenerationManifest already validates that File refers to a declared
@@ -404,7 +435,7 @@ mod tests {
     }
     struct Fixture {
         project: tempfile::TempDir,
-        _installation: tempfile::TempDir,
+        installation: tempfile::TempDir,
         config: tempfile::TempDir,
         cwd: tempfile::TempDir,
         store: Store,
@@ -418,11 +449,29 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
+            Self::with_credentials(false)
+        }
+        fn with_credentials(credentials: bool) -> Self {
             let (project, consumer) =
-                crate::deployment::manifest::tests::prepared_service_payload_fixture_kind(
+                crate::deployment::manifest::tests::prepared_service_payload_fixture_with_source(
                     &crate::runtime::tests::elf(2, None, &[], None, None),
-                    r#"std::CommandArgument::Literal("--config"), std::CommandArgument::File("nested/config")"#,
+                    if credentials {
+                        r#"std::CommandArgument::SecretFile("token")"#
+                    } else {
+                        r#"std::CommandArgument::Literal("--config"), std::CommandArgument::File("nested/config")"#
+                    },
                     "Services",
+                    None,
+                    |source| {
+                        if credentials {
+                            source.replace(
+                                r#"id = "probe";"#,
+                                r#"id = "probe"; secrets = ["token", "unused"];"#,
+                            )
+                        } else {
+                            source
+                        }
+                    },
                 );
             let worker = project.path().join("launcher");
             fs::write(&worker, b"retained candidate").unwrap();
@@ -457,7 +506,7 @@ mod tests {
             mode(config.path(), 0o500);
             Self {
                 project,
-                _installation: installation,
+                installation,
                 config,
                 cwd: tempfile::tempdir().unwrap(),
                 store,
@@ -515,6 +564,73 @@ mod tests {
                 cwd: self.cwd.path().into(),
             }
         }
+    }
+    fn scan(path: &Path, sentinel: &[u8]) {
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                scan(&entry.path(), sentinel);
+            } else if kind.is_file() {
+                assert!(
+                    !fs::read(entry.path())
+                        .unwrap()
+                        .windows(sentinel.len())
+                        .any(|window| window == sentinel)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn services_runtime_pins_only_used_credential_paths_and_requires_private_descriptors() {
+        let fixture = Fixture::with_credentials(true);
+        let mut prepared = fixture.prepare().unwrap();
+        let directory = "/syrox/secrets/probe";
+        let target = "/syrox/secrets/probe/token";
+        assert_eq!(prepared.spec.arguments, [target]);
+        assert_eq!(
+            prepared.spec.environment[credentials::ENVIRONMENT],
+            directory
+        );
+        assert_eq!(
+            prepared.spec.mounts.last().unwrap().target,
+            target
+        );
+        assert!(
+            prepared
+                .spec
+                .worker_request(&prepared.descriptors)
+                .is_err()
+        );
+
+        let sentinel = b"synthetic\x00services\xffcredential";
+        let secret = syrox_system::descriptor::sealed::snapshot_bytes(sentinel, || Ok(())).unwrap();
+        prepared.descriptors.push(secret.into());
+        assert!(
+            prepared
+                .spec
+                .worker_request(&prepared.descriptors)
+                .is_ok()
+        );
+        for bytes in [
+            prepared.spec.canonical_bytes().unwrap(),
+            fixture
+                .generation()
+                .manifest()
+                .canonical_bytes()
+                .unwrap(),
+        ] {
+            assert!(
+                !bytes
+                    .windows(sentinel.len())
+                    .any(|window| window == sentinel)
+            );
+        }
+        // Include the fixture's lock, Store and retained installation rather
+        // than only inspecting copies of their in-memory representations.
+        scan(fixture.project.path(), sentinel);
+        scan(fixture.installation.path(), sentinel);
     }
 
     #[test]

@@ -592,10 +592,16 @@ fn shell_secret_preflight_rejects_direct_mode_and_missing_grants_without_effects
         let root = tempfile::tempdir().unwrap();
         process_project(root.path());
         let path = root.path().join("main.srx");
-        let text = fs::read_to_string(&path).unwrap().replace(
-            "processes = [std::ServiceProcess { id = \"main\"; command = \"server\"; }];",
-            "secrets = [\"token\"];",
-        );
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                "std::Shell {",
+                "std::Shell { private_secret_files = true;",
+            )
+            .replace(
+                "processes = [std::ServiceProcess { id = \"main\"; command = \"server\"; }];",
+                "secrets = [\"token\"];",
+            );
         fs::write(&path, text).unwrap();
         let locked = run(root.path(), &["project", "lock", "."]);
         assert!(

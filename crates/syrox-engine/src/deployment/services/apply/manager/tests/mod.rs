@@ -111,6 +111,7 @@ impl Fixture {
             )
             .unwrap();
         let contract = ServicesUnitContract::new(ServicesUnitInput {
+            credentials: std::collections::BTreeSet::new(),
             restart: crate::execution::restart::ProcessRestart::Never,
             unit: binding.unit(),
             scope: SystemdScope::System,

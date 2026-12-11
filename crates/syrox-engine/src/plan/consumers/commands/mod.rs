@@ -33,6 +33,23 @@ pub enum PlanCommandArgument {
     Literal(String),
     File(String),
 }
+impl PlanCommandArgument {
+    pub(super) fn rendered_len(&self, service: &str) -> usize {
+        match self {
+            PlanCommandArgument::SecretFile(name) => {
+                crate::deployment::manifest::encoding::SECRET_DIRECTORY_PREFIX.len()
+                    + service.len()
+                    + 1
+                    + name.len()
+            }
+            PlanCommandArgument::StateDirectory => "/syrox/state/".len() + service.len(),
+            PlanCommandArgument::Literal(value) => value.len(),
+            PlanCommandArgument::File(path) => {
+                "/syrox/config/".len() + service.len() + 1 + path.len()
+            }
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanCommandEnvironment {
     pub name: String,
@@ -223,18 +240,7 @@ fn environment(
             );
         }
         let value = argument(&values[1].1, resources, context, budget)?;
-        let length = match &value {
-            PlanCommandArgument::SecretFile(name) => {
-                "/syrox/secrets/".len() + context.service.unwrap_or_default().len() + 1 + name.len()
-            }
-            PlanCommandArgument::StateDirectory => {
-                "/syrox/state/".len() + context.service.unwrap_or_default().len()
-            }
-            PlanCommandArgument::Literal(value) => value.len(),
-            PlanCommandArgument::File(path) => {
-                "/syrox/config/".len() + context.service.unwrap_or_default().len() + 1 + path.len()
-            }
-        };
+        let length = value.rendered_len(context.service.unwrap_or_default());
         bytes += name.len() + length + 2;
         if length > MAX_RUNTIME_ENVIRONMENT_VALUE || bytes > MAX_RUNTIME_ENVIRONMENT_BYTES {
             return context.invalid("command environment exceeds byte bounds", budget);

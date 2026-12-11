@@ -294,19 +294,37 @@ pub(super) fn consumer(
         service: None,
         path: None,
     };
-    let path = match kind {
-        PlanConsumerKind::Services => SERVICES_PATH,
-        PlanConsumerKind::Shell => SHELL_PATH,
+    // Engine clients may supply the previously pinned, two-field std::Shell.
+    // Its type still identifies ordinary shells, but cannot authorize the new delivery.
+    let (path, names): (&[&str], &[&str]) = match kind {
+        PlanConsumerKind::Services => (SERVICES_PATH, &["pkgs", "services"]),
+        PlanConsumerKind::Shell if matches!(value, Value::Struct { fields, .. } if fields.len() == 2) => {
+            (SHELL_PATH, &["pkgs", "services"])
+        }
+        PlanConsumerKind::Shell => (
+            SHELL_PATH,
+            &[
+                "pkgs",
+                "services",
+                "private_secret_files",
+            ],
+        ),
     };
-    let fields = fields(
-        value,
-        path,
-        &["pkgs", "services"],
-        context,
-        budget,
-    )?;
+    let fields = fields(value, path, names, context, budget)?;
     let pkgs = packages(&fields[0].1, index, context, budget)?;
     let services = services(&fields[1].1, index, context, budget)?;
+    if kind == PlanConsumerKind::Shell
+        && services
+            .iter()
+            .any(|service| !service.secrets().is_empty())
+        && !matches!(fields.get(2), Some((_, Value::Variant { ty, index: 1, payload }))
+            if exact_nominal(ty, &["std", "Bool"]) && payload.is_empty())
+    {
+        return context.invalid(
+            "Shell secrets require private_secret_files = true; review the private file contract and run srx project lock",
+            budget,
+        );
+    }
     if kind == PlanConsumerKind::Shell
         && services
             .iter()
@@ -318,15 +336,65 @@ pub(super) fn consumer(
             budget,
         );
     }
-    if kind == PlanConsumerKind::Services
-        && services.iter().any(|service| {
-            service.state == PlanServiceState::Session || !service.secrets.is_empty()
-        })
-    {
-        return context.invalid(
-            "session state and secrets are supported only by managed Shell",
-            budget,
-        );
+    if kind == PlanConsumerKind::Services {
+        for service in &services {
+            let context = context.service(service.id());
+            if service.state == PlanServiceState::Session {
+                return context.invalid(
+                    "session state is supported only by managed Shell",
+                    budget,
+                );
+            }
+            if service.secrets.is_empty() {
+                continue;
+            }
+            for command in service.commands() {
+                budget
+                    .charge_work_units(command.arguments().len() + command.environment().len())?;
+                let uses_credential = command
+                    .arguments()
+                    .iter()
+                    .chain(
+                        command
+                            .environment()
+                            .iter()
+                            .map(|entry| &entry.value),
+                    )
+                    .any(|argument| matches!(argument, PlanCommandArgument::SecretFile(_)));
+                if !uses_credential {
+                    continue;
+                }
+                let environment_bytes = command
+                    .environment()
+                    .iter()
+                    .map(|entry| entry.name.len() + entry.value.rendered_len(service.id()) + 2)
+                    .sum();
+                if !crate::deployment::manifest::encoding::credential_environment_fits(
+                    service.id(),
+                    command.environment().len(),
+                    environment_bytes,
+                ) {
+                    return context.invalid(
+                        "credential directory exceeds command environment bounds",
+                        budget,
+                    );
+                }
+                if command.expose().is_some() {
+                    return context.invalid(
+                        "commands using service credentials cannot be exposed",
+                        budget,
+                    );
+                }
+                if command.environment().iter().any(|entry| {
+                    entry.name == crate::deployment::manifest::encoding::CREDENTIALS_DIRECTORY
+                }) {
+                    return context.invalid(
+                        "CREDENTIALS_DIRECTORY is reserved for delivery",
+                        budget,
+                    );
+                }
+            }
+        }
     }
     if services
         .iter()

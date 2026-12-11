@@ -666,6 +666,9 @@ fn mount_request_bindings(
     managed_environment: bool,
 ) -> io::Result<()> {
     for binding in &request.mounts {
+        if binding.kind == MountKind::Secret {
+            continue;
+        }
         if binding.kind == MountKind::State {
             let file = std::fs::File::open(&binding.source)?;
             let pinned = crate::execution::configuration::validate_state_directory(file.as_fd())
@@ -695,10 +698,6 @@ fn mount_request_bindings(
                 .strip_prefix("/")
                 .map_err(io::Error::other)?,
         );
-        if binding.kind == MountKind::Secret {
-            secrets::mount_secret(&binding.source, &destination)?;
-            continue;
-        }
         std::fs::create_dir_all(&destination)?;
         if binding.kind == MountKind::Mask {
             mount(
@@ -751,7 +750,8 @@ fn mount_request_bindings(
             }
         }
     }
-    Ok(())
+    secrets::mount_secrets(root, &request.mounts, request.secret_delivery)
+        .map_err(|error| io::Error::other(format!("sandbox credential setup: {error}")))
 }
 
 pub(crate) fn close_inherited_descriptors(kept: &[i32]) -> io::Result<()> {

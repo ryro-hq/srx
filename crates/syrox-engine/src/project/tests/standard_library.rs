@@ -122,3 +122,82 @@ fn plan_carries_authenticated_standard_library_provenance() {
     assert_eq!(standard.digest(), library.digest());
     assert!(plan.to_string().contains("std sha256 "));
 }
+
+#[test]
+fn shell_secret_migration_requires_a_new_standard_pin_and_explicit_consent() {
+    let project = TempProject::new();
+    let source = r#"outputs {
+        shell: std::Shell = std::Shell {
+            pkgs = []; services = [std::Service { id = "web"; secrets = ["token"]; }];
+        };
+    }"#;
+    let current = package_configuration();
+    let field = "        private_secret_files: bool = false;\n";
+    let previous_sources = AuthenticatedStandardLibrary::bundled()
+        .sources()
+        .map(|source| {
+            let text = if source.name() == "std/deployment.srx" {
+                assert!(source.text().contains(field));
+                source.text().replace(field, "")
+            } else {
+                source.text().to_owned()
+            };
+            AuthenticatedStandardSource::from_authenticated(source.name(), text).unwrap()
+        })
+        .collect();
+    let previous = CheckConfiguration {
+        standard_library: Some(
+            AuthenticatedStandardLibrary::from_authenticated(previous_sources).unwrap(),
+        ),
+        ..CheckConfiguration::default()
+    };
+    project.write(
+        "main.srx",
+        &source.replace(r#"secrets = ["token"];"#, ""),
+    );
+    lock_project_with(&project.0, &previous).unwrap();
+    prepare_project_consumer_with(&project.0, &previous, "shell").unwrap();
+    assert!(matches!(
+        prepare_project_consumer_with(&project.0, &current, "shell"),
+        Err(ProjectOperationError::StandardLibraryDrift)
+    ));
+    lock_project_with(&project.0, &current).unwrap();
+    check_project_lock_with(&project.0, &current).unwrap();
+    prepare_project_consumer_with(&project.0, &current, "shell").unwrap();
+
+    project.write("main.srx", source);
+    lock_project_with(&project.0, &previous).unwrap();
+    let legacy = plan_project_consumer_with(&project.0, &previous, "shell").unwrap_err();
+    assert!(
+        legacy
+            .to_string()
+            .contains("private_secret_files = true")
+    );
+    assert!(matches!(
+        prepare_project_consumer_with(&project.0, &current, "shell"),
+        Err(ProjectOperationError::StandardLibraryDrift)
+    ));
+
+    lock_project_with(&project.0, &current).unwrap();
+    let error = plan_project_consumer_with(&project.0, &current, "shell").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("private_secret_files = true")
+    );
+
+    project.write(
+        "main.srx",
+        &source.replace(
+            "pkgs = [];",
+            "private_secret_files = true; pkgs = [];",
+        ),
+    );
+    lock_project_with(&project.0, &current).unwrap();
+    check_project_lock_with(&project.0, &current).unwrap();
+    prepare_project_consumer_with(&project.0, &current, "shell").unwrap();
+    assert!(matches!(
+        prepare_project_consumer_with(&project.0, &previous, "shell"),
+        Err(ProjectOperationError::StandardLibraryDrift)
+    ));
+}

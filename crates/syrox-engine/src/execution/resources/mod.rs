@@ -45,6 +45,7 @@ pub(crate) enum ServiceMountKind {
     Output,
     Configuration,
     Secret,
+    PrivateShellFile,
     Working,
     State,
 }
@@ -104,6 +105,17 @@ impl ServiceSpec {
             "invalid service descriptor count",
         )?;
         let mut targets = BTreeSet::new();
+        require(
+            !(self
+                .mounts
+                .iter()
+                .any(|m| m.kind == ServiceMountKind::PrivateShellFile)
+                && self
+                    .mounts
+                    .iter()
+                    .any(|m| m.kind == ServiceMountKind::Secret)),
+            "mixed secret delivery contracts",
+        )?;
         for (index, mount) in self.mounts.iter().enumerate() {
             require(
                 usize::from(mount.slot) == index,
@@ -172,9 +184,18 @@ impl ServiceSpec {
                 .map(std::os::fd::AsFd::as_fd)
                 .collect::<Vec<_>>(),
         )?;
-        Ok(WorkerRequest::parse(&self.runtime_arguments(
-            |slot| descriptors[usize::from(slot)].as_raw_fd(),
-        ))?)
+        let mut request = WorkerRequest::parse(
+            &self.runtime_arguments(|slot| descriptors[usize::from(slot)].as_raw_fd()),
+        )?;
+        if self
+            .mounts
+            .iter()
+            .any(|m| m.kind == ServiceMountKind::PrivateShellFile)
+        {
+            request.secret_delivery =
+                crate::execution::configuration::SecretDelivery::PrivateShellFile;
+        }
+        Ok(request)
     }
     fn runtime_arguments(&self, descriptor: impl Fn(u16) -> i32) -> Vec<OsString> {
         let mut arguments = Vec::new();
@@ -183,7 +204,7 @@ impl ServiceSpec {
                 match mount.kind {
                     ServiceMountKind::Output => "--ro",
                     ServiceMountKind::Configuration => "--config-ro",
-                    ServiceMountKind::Secret => "--secret-ro",
+                    ServiceMountKind::Secret | ServiceMountKind::PrivateShellFile => "--secret-ro",
                     ServiceMountKind::Working => "--rw",
                     ServiceMountKind::State => "--state-rw",
                 }
@@ -229,7 +250,10 @@ impl ServiceSpec {
                 descriptor.as_raw_fd() >= 3,
                 "service directory descriptor aliases standard IO",
             )?;
-            if mount.kind == ServiceMountKind::Secret {
+            if matches!(
+                mount.kind,
+                ServiceMountKind::Secret | ServiceMountKind::PrivateShellFile
+            ) {
                 crate::platform::linux::fd::sealed_file::validate(*descriptor)?;
                 continue;
             }

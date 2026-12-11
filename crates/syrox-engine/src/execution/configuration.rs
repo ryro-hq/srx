@@ -264,8 +264,18 @@ pub(crate) struct WorkerMount {
     pub source: PathBuf,
     pub target: PathBuf,
 }
+/// Older Shell requests require seals on the delivered inode. The new Shell
+/// role explicitly authorizes an unlinked, read-only private copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecretDelivery {
+    SealedSnapshot,
+    PrivateShellFile,
+    SystemdCredential,
+}
+
 #[derive(Debug)]
 pub(crate) struct WorkerRequest {
+    pub secret_delivery: SecretDelivery,
     pub terminal: Option<i32>,
     pub mounts: Vec<WorkerMount>,
     pub cwd: PathBuf,
@@ -398,6 +408,7 @@ impl WorkerRequest {
         validate_mounts(&mounts, &cwd, locale.as_deref())?;
         let program = parse_program(args, at, &mounts)?;
         Ok(Self {
+            secret_delivery: SecretDelivery::SealedSnapshot,
             terminal,
             mounts,
             cwd,

@@ -672,8 +672,77 @@ fn session_state_snapshot_roundtrips_declarations_only_and_services_rejects_them
 }
 
 #[test]
+fn retained_services_count_the_injected_credential_environment() {
+    let mut manifest = fixture();
+    manifest
+        .secrets
+        .insert("a".into(), BTreeSet::from(["token".into()]));
+    let command = manifest
+        .commands
+        .get_mut("service/a/run")
+        .unwrap();
+    command
+        .arguments
+        .push(Argument::SecretFile("token".into()));
+    command.environment = (0..127)
+        .map(|i| (format!("E{i}"), Argument::Literal(String::new())))
+        .collect();
+    assert!(manifest.canonical_bytes().is_ok());
+    manifest
+        .commands
+        .get_mut("service/a/run")
+        .unwrap()
+        .environment
+        .insert("EXTRA".into(), Argument::Literal(String::new()));
+    assert!(manifest.canonical_bytes().is_err());
+    assert!(
+        ShellSessionManifest::new(manifest.clone())
+            .canonical_bytes()
+            .is_ok()
+    );
+
+    let last = 4096 - 16 * 5 - b"CREDENTIALS_DIRECTORY=/syrox/secrets/a\0".len();
+    let environment = &mut manifest
+        .commands
+        .get_mut("service/a/run")
+        .unwrap()
+        .environment;
+    *environment = (0..16)
+        .map(|i| {
+            (
+                format!("E{i:02}"),
+                Argument::Literal("x".repeat(if i == 15 {
+                    last
+                } else {
+                    4096
+                })),
+            )
+        })
+        .collect();
+    assert!(manifest.canonical_bytes().is_ok());
+    manifest
+        .commands
+        .get_mut("service/a/run")
+        .unwrap()
+        .environment
+        .insert(
+            "E15".into(),
+            Argument::Literal("x".repeat(last + 1)),
+        );
+    assert!(manifest.canonical_bytes().is_err());
+}
+
+#[test]
 fn shell_secret_snapshot_contains_declarations_only_and_rejects_undeclared_references() {
     let mut manifest = fixture();
+    let empty = ShellSessionManifest::new(manifest.clone())
+        .canonical_bytes()
+        .unwrap();
+    assert!(
+        !std::str::from_utf8(&empty)
+            .unwrap()
+            .contains("private_secret_files")
+    );
     manifest
         .secrets
         .insert("a".into(), BTreeSet::from(["token".into()]));
@@ -683,14 +752,47 @@ fn shell_secret_snapshot_contains_declarations_only_and_rejects_undeclared_refer
         .unwrap()
         .arguments
         .push(Argument::SecretFile("token".into()));
+    let services = manifest.canonical_bytes().unwrap();
+    assert!(
+        !std::str::from_utf8(&services)
+            .unwrap()
+            .contains("private_secret_files")
+    );
+    let decoded =
+        GenerationManifest::decode_bounded(&services, ContentDigest::sha256(&services)).unwrap();
+    assert_eq!(
+        decoded.process_credentials("a/server"),
+        BTreeSet::from(["token".into()])
+    );
+    assert!(decoded.process_credentials("b/server").is_empty());
+    let exposed = manifest
+        .exposures
+        .insert("probe".into(), "service/a/run".into());
+    assert!(exposed.is_none());
     assert!(manifest.canonical_bytes().is_err());
+    manifest.exposures.remove("probe");
     let snapshot = ShellSessionManifest::new(manifest.clone());
     let bytes = snapshot.canonical_bytes().unwrap();
     assert_eq!(
         ShellSessionManifest::decode_bounded(&bytes, ContentDigest::sha256(&bytes)).unwrap(),
         snapshot
     );
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(text.contains(r#""private_secret_files":true"#));
+    let previous = text.replace(r#""private_secret_files":true,"#, "");
+    let previous_bytes = previous.as_bytes();
+    let historical = ShellSessionManifest::decode_bounded(
+        previous_bytes,
+        ContentDigest::sha256(previous_bytes),
+    )
+    .unwrap();
+    assert_eq!(
+        historical.canonical_bytes().unwrap(),
+        previous_bytes
+    );
+    assert_ne!(historical, snapshot);
     manifest.secrets.clear();
+    assert!(manifest.canonical_bytes().is_err());
     assert!(
         ShellSessionManifest::new(manifest)
             .canonical_bytes()

@@ -80,6 +80,44 @@ invocations; rerun it after a new apply to follow new invocations. Cancelling th
 reader does not stop the service. Journal permissions remain enforced by the
 host.
 
+## Host credentials for system Services
+
+Declare a name with `Service.secrets`, then use
+`std::CommandArgument::SecretFile("token")` in the arguments or environment of
+the command selected by a `ServiceProcess`. The argument or environment entry
+contains the **path**, not the value. A command can also open `token` under
+`$CREDENTIALS_DIRECTORY` inside the service sandbox after requesting the name
+through `SecretFile`. Only names used by that process's command are delivered.
+Commands that use a credential cannot be exported as public commands or run as
+configuration validators.
+
+Planning and builds do not look up the source. This provider requires a system
+manager profile and the existing delegated non-root execution identity. Before
+changing any running unit, apply checks for an administrator-provisioned file
+at `/etc/syrox/credentials/<unit>.service/<name>`. If a grant is missing or
+inadmissible, the preflight diagnostic identifies the expected path and the
+running generation is left alone.
+
+All path components must be root-owned, without group or other write access,
+and usable by the delegated identity for traversal. A per-unit directory can
+use mode `0711`. The source must be a root-owned, singly linked, regular
+mode-`0400` file; symbolic links are refused. Files contain raw bytes, with no
+text or newline conversion: 1 byte to 64 KiB each, up to 512 KiB in
+total per unit. Systemd loads each grant with `LoadCredential=` into the unit's
+private credential directory; the launcher passes only those files into the
+payload's sandbox. The unit file and observations contain source **paths**
+only. The administrator's original file is plaintext; `srx` does not persist
+another plaintext copy or pass the value to builds.
+
+Treat a provisioned file as immutable while its reference is in use, including
+across automatic restarts and apply recovery. This first provider does not pin
+the file's version, monitor replacements, or restore past bytes on rollback.
+To select a different value explicitly, provision a new name and change the
+command's reference. Encrypted providers and automatic rotation are separate
+work. This host provider applies only to system-manager Services. Managed
+Shell has an explicit opt-in for private secret files. See the
+[Shell contract and migration](migrations/services.md#managed-shell-secret-files).
+
 
 ## Linux requirements and qualification
 
@@ -100,8 +138,10 @@ runtime outputs does not require a host compiler.
 Service supervision uses the engine's versioned host interface contract.
 Systemd 250 is the upstream supervision baseline and 254 the managed baseline;
 actual required D-Bus signatures/properties determine compatibility, allowing
-compatible backports. Source-build isolation additionally checks Landlock ABI 6,
-namespaces, cgroups and the required descriptor/process APIs. `srx host inspect`
+compatible backports. System Services with credentials additionally require the
+`service-credentials` properties in the interface contract. Source-build
+isolation additionally checks Landlock ABI 6, namespaces, cgroups and the
+required descriptor/process APIs. `srx host inspect`
 reports capabilities; it does not certify every later operation.
 
 The catalog's Debian and Ubuntu 24.04 qualification VMs use an authenticated

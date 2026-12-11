@@ -19,6 +19,7 @@ pub(super) struct ExecSpec {
 pub(super) enum Value {
     Text(String),
     Strings(Vec<String>),
+    StringPairs(Vec<(String, String)>),
     Bool(bool),
     U32(u32),
     I32(i32),
@@ -35,6 +36,7 @@ impl Value {
         match self {
             Self::Text(_) => "s",
             Self::Strings(_) => "as",
+            Self::StringPairs(_) => "a(ss)",
             Self::Bool(_) => "b",
             Self::U32(_) => "u",
             Self::I32(_) => "i",
@@ -235,6 +237,22 @@ fn decode(frame: &super::wire::Frame, expected: &Value) -> Result<Value, Systemd
             }
             Value::Strings(list)
         }
+        Value::StringPairs(_) => {
+            let end = r.array_end(8)?;
+            let mut entries = Vec::new();
+            while r.pos < end {
+                if entries.len() >= crate::config::secrets::MAX_SERVICE_SECRETS {
+                    return Err(invalid("too many loaded credential sources"));
+                }
+                r.align(8)?;
+                entries.push((r.string()?.to_owned(), r.string()?.to_owned()));
+            }
+            if r.pos != end {
+                return Err(invalid("invalid credential array boundary"));
+            }
+            entries.sort_unstable();
+            Value::StringPairs(entries)
+        }
         Value::Bool(_) => Value::Bool(match r.u32()? {
             0 => false,
             1 => true,
@@ -332,9 +350,46 @@ pub(super) fn properties(c: &ServicesUnitContract) -> Vec<Property> {
     let mut p = Vec::new();
     unit_properties(c, &mut p);
     service_properties(c, &mut p);
+    p.extend(credential_properties(c));
     restart_properties(c, &mut p);
     dependency_properties(c, &mut p);
     p
+}
+pub(super) fn credential_properties(c: &ServicesUnitContract) -> Vec<Property> {
+    if c.credentials().is_empty() {
+        return vec![];
+    }
+    [
+        (
+            "LoadCredential",
+            Value::StringPairs(
+                c.credential_sources()
+                    .map(|(name, source)| (name.to_owned(), source))
+                    .collect(),
+            ),
+        ),
+        (
+            "LoadCredentialEncrypted",
+            Value::Empty("a(ss)".into()),
+        ),
+        ("SetCredential", Value::Empty("a(say)".into())),
+        (
+            "SetCredentialEncrypted",
+            Value::Empty("a(say)".into()),
+        ),
+        ("ImportCredential", Value::Strings(vec![])),
+        ("PrivateMounts", Value::Bool(true)),
+        ("LimitCORE", Value::U64(0)),
+        ("LimitCORESoft", Value::U64(0)),
+    ]
+    .into_iter()
+    .map(|(name, expected)| Property {
+        interface: SERVICE_INTERFACE,
+        name,
+        expected,
+        extra: vec![],
+    })
+    .collect()
 }
 fn restart_properties(c: &ServicesUnitContract, p: &mut Vec<Property>) {
     let (mode, delay, window, burst) = c.restart_properties();
@@ -693,6 +748,49 @@ mod tests {
             decode(&frame("v", w.0), &Value::Bool(false)).unwrap(),
             Value::Bool(true)
         );
+    }
+
+    #[test]
+    fn loaded_credential_paths_must_match_the_exact_unit_grants() {
+        let mut input = super::super::persistent::tests::input();
+        input
+            .credentials
+            .extend(["one".into(), "two".into()]);
+        let contract = ServicesUnitContract::new(input).unwrap();
+        let properties = credential_properties(&contract);
+        let expected = properties
+            .iter()
+            .find(|p| p.name == "LoadCredential")
+            .unwrap();
+        let frame_with = |entries: &[(&str, &str)]| {
+            let mut writer = Writer::default();
+            writer.sig("a(ss)").unwrap();
+            writer
+                .array(8, |writer| {
+                    for (id, path) in entries {
+                        writer.align(8);
+                        writer.string(id)?;
+                        writer.string(path)?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            frame("v", writer.0)
+        };
+        let mut sources: Vec<_> = contract.credential_sources().collect();
+        sources.reverse(); // systemd need not enumerate the grants in canonical order.
+        let mut entries: Vec<_> = sources
+            .iter()
+            .map(|(id, path)| (*id, path.as_str()))
+            .collect();
+        let observed = decode(&frame_with(&entries), &expected.expected).unwrap();
+        assert!(validate(expected, &observed).is_ok());
+        entries[0].1 = "/etc/syrox/credentials/syrox-other.service/two";
+        let observed = decode(&frame_with(&entries), &expected.expected).unwrap();
+        assert!(validate(expected, &observed).is_err());
+        let mut truncated = frame_with(&entries);
+        truncated.body.pop();
+        assert!(decode(&truncated, &expected.expected).is_err());
     }
 
     fn exec_frame(executable: &ExecSpec, timestamp: u64) -> Frame {

@@ -43,6 +43,49 @@ the explicit `project lock` command, even for projects that only use `Shell`.
 Profile apply's automatic root-file refresh rejects an old standard-library pin
 and leaves the lock untouched. Locking does not build packages or apply services.
 
+## Managed Shell secret files
+
+Upgrade the CLI and worker together. Add `private_secret_files = true` to each
+`std::Shell` output that declares a secret. Keep the service names, secret names,
+and `SecretFile` references used by your commands. For example, add the opt-in to
+an output with declarations like these:
+
+```srx
+outputs {
+    shell: std::Shell = std::Shell {
+        pkgs = [];
+        services = [std::Service { id = "web"; secrets = ["token"]; }];
+        private_secret_files = true;
+    };
+}
+```
+
+Run `srx project lock .` in dependency order with the updated executable, then
+`srx project lock --check .`. The old standard-library pin produces a drift
+error. After relocking, a Shell with declarations still requires the explicit
+opt-in. Shells without secrets only need the new standard-library pin, not a
+source change.
+
+Keep the existing `[shell.secrets.SERVICE]` entries in local configuration and
+the managed invocation (`--session-state` and `--systemd-user-bus`). Each entry
+still points to an absolute host file outside the Shell working directory. Direct
+mode does not deliver secrets, and Shell does not use the system Services
+credential directory or `LoadCredential=`.
+
+`SecretFile` still supplies the path `/syrox/secrets/SERVICE/NAME`. If a command
+checked `F_GET_SEALS` on that path, update it to verify the delivered file and
+mount instead. The worker checks the seals on the read-only memfd used for
+transport, then copies its exact bytes to a different inode on private tmpfs.
+The delivered file is regular, owned by the sandbox user, mode `0400`, and has
+link count zero. Its mount is read-only, `nosuid`, `nodev`, and `noexec`. The
+payload starts with only its standard input, output, and error descriptors.
+Opening a new session after rotating a source selects the new bytes; existing
+sessions keep their snapshots.
+
+Older workers reject the new mount role. Historical session records retain
+their original identity for cleanup. An unavailable mount or missing transport
+seal stops preparation before the payload starts.
+
 ## Commands and existing installations
 
 Replace the command prefix in scripts and interactive use:

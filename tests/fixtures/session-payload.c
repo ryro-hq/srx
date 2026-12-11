@@ -10,8 +10,10 @@
  * restart78 WITNESS RELEASE: numbered O_EXCL markers, per-attempt release, exit78.
  * state DIR EXPECTED: requires a private RW/nosuid/nodev/noexec state mount;
  *   validates counter (absent for EXPECTED=0), writes EXPECTED+1 and fsyncs.
- * secret PATH VERSION: validates sealed private RO/nosuid/nodev/noexec file;
+ * secret PATH VERSION: validates unlinked private RO/nosuid/nodev/noexec file;
  *   VERSION is 1 or 2 and selects fixed test bytes, never supplied in argv/logs.
+ * secret-wait PATH VERSION: a background service verifies the file on startup and
+ *   again on stop; each successful check writes the public fixture version in cwd.
  * child WITNESS: child locks existing WITNESS, prints READY, accepts "reap\n";
  *   kills/reaps child and proves its lock released. EOF deliberately fails.
  * orphan WITNESS: double-forked setsid descendant locks existing WITNESS and
@@ -26,6 +28,7 @@
  * All records are flushed writes. No wall-clock sleeps are readiness evidence.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -229,20 +232,32 @@ static int secret(const char *path, const char *version) {
     if (!separator || !secret_component(service, (size_t)(separator - service)) ||
         !secret_component(separator + 1, strlen(separator + 1)))
         return fail("secret logical path");
+    DIR *fds = opendir("/proc/self/fd");
+    if (!fds) return fail("secret fd inventory");
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(fds))) {
+        if (entry->d_name[0] == '.') continue;
+        char *end;
+        long number = strtol(entry->d_name, &end, 10);
+        if (*end == '\0' && number >= 3 && number != dirfd(fds)) {
+            closedir(fds);
+            return fail("unexpected inherited fd");
+        }
+    }
+    int enumeration_error = errno;
+    if (closedir(fds) || enumeration_error) return fail("secret fd inventory");
     int fd = secret_open(service, (size_t)(separator - service), separator + 1);
     if (fd < 0) return fail("secret open");
     struct stat metadata;
     struct statvfs mount;
     unsigned long required = ST_RDONLY | ST_NOSUID | ST_NODEV | ST_NOEXEC;
-    int required_seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
-    int seals = fcntl(fd, F_GET_SEALS);
     if (fstat(fd, &metadata) || !S_ISREG(metadata.st_mode) ||
         metadata.st_uid != geteuid() || metadata.st_nlink != 0 ||
         (metadata.st_mode & 07777) != 0400 ||
         metadata.st_size != (off_t)strlen(expected) || fstatvfs(fd, &mount) ||
-        (mount.f_flag & required) != required || seals < 0 ||
-        (seals & required_seals) != required_seals) {
-        close(fd); return fail("secret metadata/mount/seals");
+        (mount.f_flag & required) != required) {
+        close(fd); return fail("secret metadata/mount");
     }
     char bytes[64];
     size_t total = 0;
@@ -257,6 +272,23 @@ static int secret(const char *path, const char *version) {
     explicit_bzero(bytes, sizeof bytes);
     if (close(fd) || !valid) return fail("secret fixture bytes differ");
     return record("SYROX_SESSION_V1 SECRET OK\n") ? 1 : 0;
+}
+static int mark_secret_version(const char *path, const char *version, const char *marker) {
+    if (secret(path, version)) return 1;
+    int fd = open(marker, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) return fail("secret service witness open");
+    int result = mark_witness(fd, version);
+    if (close(fd) || result) return fail("secret service witness write");
+    return 0;
+}
+static int secret_wait(const char *path, const char *version) {
+    sigset_t stops;
+    sigemptyset(&stops); sigaddset(&stops, SIGTERM); sigaddset(&stops, SIGINT);
+    if (sigprocmask(SIG_BLOCK, &stops, NULL)) return fail("secret service stop mask");
+    if (mark_secret_version(path, version, "secret-ready")) return 1;
+    int received;
+    if (sigwait(&stops, &received)) return fail("secret service stop wait");
+    return mark_secret_version(path, version, "secret-stopped");
 }
 static int managed_identity(const char *expected_uid, const char *expected_gid) {
     char uid[32], gid[32];
@@ -570,7 +602,7 @@ int main(int argc, char **argv) {
     if (argc == 4 && !strcmp(argv[1], "restart78")) return restart78(argv[2], argv[3]);
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return fail("SIGPIPE policy");
     if (argc == 2 && !strcmp(argv[1], "--help")) {
-        return record("SYROX_SESSION_V1 config PATH EXPECTED | config-wait PATH EXPECTED WITNESS [UID GID] | managed UID GID | state DIR EXPECTED | secret PATH VERSION | child WITNESS | orphan WITNESS | reaping WITNESS | terminal EXPECTED ROWS COLS | terminal-devtty UID GID\n") ? 1 : 0;
+        return record("SYROX_SESSION_V1 config PATH EXPECTED | config-wait PATH EXPECTED WITNESS [UID GID] | managed UID GID | state DIR EXPECTED | secret PATH VERSION | secret-wait PATH VERSION | child WITNESS | orphan WITNESS | reaping WITNESS | terminal EXPECTED ROWS COLS | terminal-devtty UID GID\n") ? 1 : 0;
     }
     if (argc == 4 && !strcmp(argv[1], "terminal-devtty")) {
         if (managed_identity(argv[2], argv[3]) || managed_environment()) return 1;
@@ -583,6 +615,7 @@ int main(int argc, char **argv) {
     if (argc == 4 && !strcmp(argv[1], "config")) return config(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "state")) return state(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "secret")) return secret(argv[2], argv[3]);
+    if (argc == 4 && !strcmp(argv[1], "secret-wait")) return secret_wait(argv[2], argv[3]);
     if ((argc == 5 || argc == 7) && !strcmp(argv[1], "config-wait")) {
         if (argc == 7) {
             if (managed_identity(argv[5], argv[6]) || managed_environment()) return 1;

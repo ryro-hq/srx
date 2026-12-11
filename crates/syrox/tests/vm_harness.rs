@@ -474,7 +474,7 @@ fn editor_fixture_and_command_failure_preserve_failed_report() {
 #[test]
 fn registry_classifies_every_ignored_test_and_filters_restart_exactly() {
     let entries = common::gates();
-    assert_eq!(entries.len(), 85);
+    assert_eq!(entries.len(), 86);
     let counts: Vec<_> = [
         "gate",
         "qualification",
@@ -491,7 +491,21 @@ fn registry_classifies_every_ignored_test_and_filters_restart_exactly() {
             .count()
     })
     .collect();
-    assert_eq!(counts, [45, 1, 25, 4, 1, 9]);
+    assert_eq!(counts, [46, 1, 25, 4, 1, 9]);
+    let materializer = common::Selection::parse(&[
+        "execution::native::secrets::tests::private_shell_files_rotate_without_leaking_descriptors"
+            .into(),
+        "--exact".into(),
+    ])
+    .unwrap()
+    .selected();
+    assert_eq!(materializer.len(), 1);
+    assert_eq!(materializer[0].group, "user-mount-namespace");
+    assert!(
+        common::Selection::default()
+            .selected()
+            .contains(&materializer[0])
+    );
     let selection = common::Selection::parse(&[
         "shell_restart".into(),
         "--nocapture".into(),
@@ -820,7 +834,7 @@ fn ignored_sigchld_is_refused_before_spawn() {
 }
 
 #[test]
-fn essential_suite_selects_eight_journeys_and_full_keeps_distinct_gates() {
+fn essential_suite_runs_both_shell_secret_gates_and_full_keeps_distinct_gates() {
     let selection = common::Selection::default().selected();
     assert_eq!(
         selection
@@ -844,7 +858,7 @@ fn essential_suite_selects_eight_journeys_and_full_keeps_distinct_gates() {
             .filter(|gate| gate.category == common::Category::Gate)
             .count()
     );
-    assert!(full.len() > 8);
+    assert!(full.len() > selection.len());
     for gate in full {
         let exact = common::Selection::parse(&[gate.name.clone(), "--exact".into()])
             .unwrap()

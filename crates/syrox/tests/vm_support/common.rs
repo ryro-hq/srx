@@ -190,12 +190,14 @@ pub fn private(path: &Path) -> Result<()> {
 }
 
 /// Ordered default product journeys; pidfs qualification runs separately once.
-pub const ESSENTIAL_GATES: [&str; 8] = [
+pub const ESSENTIAL_GATES: [&str; 10] = [
     "build::managed::execution::tests::host_managed_directory_build_publishes_verified_artifact_without_toolchain",
     "host_build_prefix_materializes_and_runs_at_its_action_path",
     "runtime::tests::host::host_dynamic_runtime_uses_only_declared_loader_and_library",
     "runtime::tests::host::host_runtime_cancellation_settles_before_releasing_retention",
     "deployment::shell::managed::tests::state::session_state_persists_between_commands_isolates_sessions_and_closes_after_settlement",
+    "execution::native::secrets::tests::private_shell_files_rotate_without_leaking_descriptors",
+    "deployment::shell::managed::tests::secrets::secret_snapshot_rotation_isolated_between_sessions_and_delivered_readonly",
     "execution::launcher::services::tests::restart::automatic_restart_reopens_pins_limits_attempts_and_refuses_revoked_payload",
     "interactive::interactive_literal_resize_exit_and_restore",
     "interactive::interactive_ctrl_c_status_and_restore",

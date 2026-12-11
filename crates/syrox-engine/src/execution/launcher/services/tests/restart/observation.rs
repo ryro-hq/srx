@@ -94,6 +94,7 @@ impl Fixture {
         let launcher = installation.open_launcher(&generation, &self.cancel, deadline())?;
         let context = binding.context();
         let contract = ServicesUnitContract::new(ServicesUnitInput {
+            credentials: std::collections::BTreeSet::new(),
             unit: unit.clone(),
             scope: context.scope(),
             worker: launcher.path().into(),

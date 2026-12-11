@@ -345,7 +345,7 @@ mod tests {
                     "Shell",
                     None,
                     |text| {
-                        text.replace("pkgs = []; services", "pkgs = [std::select_command(first, \"out\", \"run\")]; services")
+                        text.replace("pkgs = []; services", "private_secret_files = true; pkgs = [std::select_command(first, \"out\", \"run\")]; services")
                         .replace("id = \"probe\";", "id = \"probe\"; state = std::ServiceState::Session; secrets = [\"token\"];")
                         .replace("name = \"serve\";", "name = \"serve\"; expose = std::Option::Some(\"alpha\");")
                         .replace("services = [", r#"services = [std::Service {
@@ -444,7 +444,7 @@ mod tests {
             launch.descriptors[usize::from(mount.slot)].as_fd()
         };
         let secret = fs::File::from(
-            descriptor(ServiceMountKind::Secret)
+            descriptor(ServiceMountKind::PrivateShellFile)
                 .try_clone_to_owned()
                 .unwrap(),
         );
@@ -635,7 +635,7 @@ mod tests {
                 .spec
                 .mounts
                 .iter()
-                .filter(|mount| mount.kind == ServiceMountKind::Secret)
+                .filter(|mount| mount.kind == ServiceMountKind::PrivateShellFile)
                 .collect::<Vec<_>>();
             assert_eq!(secrets.len(), 1);
             assert_eq!(

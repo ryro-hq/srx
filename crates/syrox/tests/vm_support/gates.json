@@ -274,6 +274,14 @@
   {
     "package": "syrox-engine",
     "target": "lib",
+    "name": "execution::native::secrets::tests::private_shell_files_rotate_without_leaking_descriptors",
+    "category": "gate",
+    "group": "user-mount-namespace",
+    "reason": "requires unprivileged Linux user and private mount namespaces with tmpfs and bind mounts"
+  },
+  {
+    "package": "syrox-engine",
+    "target": "lib",
     "name": "deployment::shell::managed::tests::secrets::secret_snapshot_rotation_isolated_between_sessions_and_delivered_readonly",
     "category": "gate",
     "group": "session",

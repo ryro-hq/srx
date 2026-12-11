@@ -162,8 +162,17 @@ fn execute_generation(
         start_timeout: request.start_timeout,
         stop_timeout: request.stop_timeout,
     };
-    let resources = preparation::prepare_resources(&input, cancellation, deadline)
-        .map_err(|_| failure("prepare resources"))?;
+    let resources =
+        preparation::prepare_resources(&input, cancellation, deadline).map_err(|error| {
+            if let preparation::PreparationError::Credential(error) = error {
+                ServicesApplyError {
+                    stage: "credential preflight",
+                    detail: format!(": {error}"),
+                }
+            } else {
+                failure("prepare resources")
+            }
+        })?;
     let preserved = conservation::prepare_conservation(
         &input,
         &resources,
@@ -362,13 +371,15 @@ pub struct ServicesApplyRequest {
     pub stop_timeout: Duration,
 }
 #[derive(Debug, thiserror::Error)]
-#[error("Services application failed during {stage}; retained evidence was preserved")]
+#[error("Services application failed during {stage}{detail}; retained evidence was preserved")]
 pub struct ServicesApplyError {
     stage: &'static str,
+    detail: String,
 }
 fn failure(stage: &'static str) -> ServicesApplyError {
     ServicesApplyError {
         stage,
+        detail: String::new(),
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
