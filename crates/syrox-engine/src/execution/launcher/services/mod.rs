@@ -130,11 +130,12 @@ pub unsafe fn run_services_worker(
         deadline,
         cancel,
     )?;
-    let worker = opened
+    let mut worker = opened
         .prepared
         .spec
         .worker_request(&opened.prepared.descriptors)
         .map_err(evidence("validate runtime descriptors"))?;
+    worker.secret_delivery = crate::execution::configuration::SecretDelivery::SystemdCredential;
     let result = (|| {
         // SAFETY: this entry point requires the dedicated single-threaded worker.
         let mut runtime = unsafe { crate::execution::native::prepare_managed_runtime(&worker) }?;

@@ -209,8 +209,24 @@ pub fn main(args: &[String]) -> Result<()> {
                     &control,
                 )
             } else {
-                super::process::command(
+                let mut command = if gate.group == "user-mount-namespace" {
+                    let mut command = Command::new("unshare");
+                    command
+                        .args([
+                            "--user",
+                            "--map-root-user",
+                            "--mount",
+                            "--propagation",
+                            "private",
+                            "--",
+                        ])
+                        .arg(binary);
+                    command
+                } else {
                     Command::new(binary)
+                };
+                super::process::command(
+                    command
                         .args([
                             &gate.name,
                             "--exact",

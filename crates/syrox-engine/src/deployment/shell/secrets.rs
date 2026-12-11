@@ -310,7 +310,7 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(",");
-        std::fs::write(project.path().join("main.srx"), format!("outputs {{ shell: std::Shell = std::Shell {{ pkgs = []; services = [{services}]; }}; }}")).unwrap();
+        std::fs::write(project.path().join("main.srx"), format!("outputs {{ shell: std::Shell = std::Shell {{ private_secret_files = true; pkgs = []; services = [{services}]; }}; }}")).unwrap();
         let checks = crate::project::CheckConfiguration {
             standard_library: Some(crate::project::AuthenticatedStandardLibrary::bundled()),
             ..crate::project::CheckConfiguration::default()

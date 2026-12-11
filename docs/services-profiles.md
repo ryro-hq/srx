@@ -114,8 +114,9 @@ across automatic restarts and apply recovery. This first provider does not pin
 the file's version, monitor replacements, or restore past bytes on rollback.
 To select a different value explicitly, provision a new name and change the
 command's reference. Encrypted providers and automatic rotation are separate
-work. Managed Shell retains its existing secret mechanism; this provider does
-not activate user-manager Services.
+work. This host provider applies only to system-manager Services. Managed
+Shell has an explicit opt-in for private secret files. See the
+[Shell contract and migration](migrations/services.md#managed-shell-secret-files).
 
 
 ## Linux requirements and qualification

@@ -1,4 +1,7 @@
 {
+  "deployment::services::apply::preparation::credentials_vm::prepare_service_fixtures": [
+    "deployment::services::apply::preparation::credentials_vm::host_directory_credentials_reach_only_consumers"
+  ],
   "platform::linux::fd::persisted_namespace::tests::parent::launcher_entry": [
     "platform::linux::fd::persisted_namespace::tests::parent::remote_parent_is_pinned_and_wrong_or_exited_parents_are_rejected"
   ],

@@ -88,7 +88,7 @@ pub(crate) fn prepare_runtime_launch(
         check_runtime(cancellation)?;
         crate::platform::linux::fd::sealed_file::validate(file.as_fd())?;
         mounts.push(ServiceMount {
-            kind: ServiceMountKind::Secret,
+            kind: ServiceMountKind::PrivateShellFile,
             slot: slot(descriptors.len())?,
             target: target.clone(),
         });
@@ -678,7 +678,7 @@ mod tests {
                     .spec()
                     .mounts
                     .iter()
-                    .find(|mount| mount.kind == ServiceMountKind::Secret)
+                    .find(|mount| mount.kind == ServiceMountKind::PrivateShellFile)
                     .unwrap()
                     .slot,
             );

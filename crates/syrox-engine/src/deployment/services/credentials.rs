@@ -35,7 +35,10 @@ pub(crate) fn host_source(unit: &SystemdUnitName, name: &str) -> String {
 }
 
 pub(super) fn sandbox_directory(service: &str) -> String {
-    format!("/syrox/secrets/{service}")
+    format!(
+        "{}{service}",
+        crate::deployment::manifest::encoding::SECRET_DIRECTORY_PREFIX
+    )
 }
 
 pub(super) fn check_host_sources(

@@ -7,11 +7,15 @@ use crate::execution::configuration::{
     MAX_CONFIGURATION_BYTES, MAX_CONFIGURATION_DEPTH, MAX_CONFIGURATION_ENTRIES,
     MAX_RUNTIME_ENVIRONMENT_BYTES, MAX_RUNTIME_ENVIRONMENT_ENTRIES, MAX_RUNTIME_ENVIRONMENT_VALUE,
 };
+use crate::plan::PlanConsumerKind;
 use crate::result::valid_name as name;
 use crate::store::ContentDigest;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(in crate::deployment) fn manifest(value: &GenerationManifest) -> Result<()> {
+pub(in crate::deployment) fn manifest(
+    value: &GenerationManifest,
+    kind: PlanConsumerKind,
+) -> Result<()> {
     digest(&value.launcher.digest)?;
     require(
         value.launcher.protocol == 1,
@@ -83,7 +87,7 @@ pub(in crate::deployment) fn manifest(value: &GenerationManifest) -> Result<()> 
         for library in &command.libraries {
             output_ref(value, library, &mut used)?;
         }
-        invocation(value, command)?;
+        invocation(value, command, kind)?;
     }
     for validator in &value.validators {
         require(
@@ -143,15 +147,6 @@ pub(super) fn services_credentials(value: &GenerationManifest) -> Result<()> {
                 "commands using service credentials cannot be exposed",
             )?;
         }
-    }
-    for command in value.commands.values() {
-        require(
-            !command
-                .environment
-                .contains_key(super::encoding::CREDENTIALS_DIRECTORY)
-                || command.credential_names().is_empty(),
-            "CREDENTIALS_DIRECTORY is reserved for delivery",
-        )?;
     }
     Ok(())
 }
@@ -238,7 +233,11 @@ fn configs(value: &GenerationManifest) -> Result<()> {
     }
     Ok(())
 }
-fn invocation(value: &GenerationManifest, command: &Invocation) -> Result<()> {
+fn invocation(
+    value: &GenerationManifest,
+    command: &Invocation,
+    kind: PlanConsumerKind,
+) -> Result<()> {
     require(
         command.arguments.len() <= 256
             && command.environment.len() <= MAX_RUNTIME_ENVIRONMENT_ENTRIES,
@@ -262,6 +261,24 @@ fn invocation(value: &GenerationManifest, command: &Invocation) -> Result<()> {
         require(
             total <= MAX_RUNTIME_ENVIRONMENT_BYTES,
             "environment aggregate bound exceeded",
+        )?;
+    }
+    if kind == PlanConsumerKind::Services && !command.credential_names().is_empty() {
+        require(
+            !command
+                .environment
+                .contains_key(super::encoding::CREDENTIALS_DIRECTORY),
+            "CREDENTIALS_DIRECTORY is reserved for delivery",
+        )?;
+        let service = command
+            .service
+            .as_deref()
+            .ok_or(GenerationError::Invalid(
+                "credential outside service",
+            ))?;
+        require(
+            super::encoding::credential_environment_fits(service, command.environment.len(), total),
+            "credential directory exceeds command environment bounds",
         )?;
     }
     Ok(())
@@ -310,7 +327,7 @@ fn argument_length(
                     .is_some_and(|names| names.contains(name)),
                 "argument references undeclared secret",
             )?;
-            Ok("/syrox/secrets/".len() + service.len() + 1 + name.len())
+            Ok(super::encoding::SECRET_DIRECTORY_PREFIX.len() + service.len() + 1 + name.len())
         }
         Argument::StateDirectory => {
             let service = command

@@ -274,6 +274,14 @@
   {
     "package": "syrox-engine",
     "target": "lib",
+    "name": "execution::native::secrets::tests::private_shell_files_rotate_without_leaking_descriptors",
+    "category": "gate",
+    "group": "user-mount-namespace",
+    "reason": "requires unprivileged Linux user and private mount namespaces with tmpfs and bind mounts"
+  },
+  {
+    "package": "syrox-engine",
+    "target": "lib",
     "name": "deployment::shell::managed::tests::secrets::secret_snapshot_rotation_isolated_between_sessions_and_delivered_readonly",
     "category": "gate",
     "group": "session",
@@ -302,6 +310,22 @@
     "category": "benchmark",
     "group": "store",
     "reason": "explicit bounded Store read profiling; reads 32 MiB three times"
+  },
+  {
+    "package": "syrox-engine",
+    "target": "lib",
+    "name": "deployment::services::apply::preparation::credentials_vm::host_directory_credentials_reach_only_consumers",
+    "category": "qualification",
+    "group": "services",
+    "reason": "acceptance VM root phase: system manager grants, same-UID isolation, missing grant and secret-free evidence"
+  },
+  {
+    "package": "syrox-engine",
+    "target": "lib",
+    "name": "deployment::services::apply::preparation::credentials_vm::prepare_service_fixtures",
+    "category": "fixture",
+    "group": "services",
+    "reason": "non-root fixture constructor invoked only by the Services credential qualification"
   },
   {
     "package": "syrox-engine",

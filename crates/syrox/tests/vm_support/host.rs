@@ -502,6 +502,32 @@ async fn run_vm(
                 }
             }
         }
+        if outcome.is_ok()
+            && config.profile == super::config::Profile::Acceptance
+            && report["fault"].is_null()
+            && !evidence.join("ecosystem-plan.json").is_file()
+        {
+            // Run after the general diagnostics so the journal for this fixture
+            // is checked in memory by the test, never exported as a raw VM log.
+            outcome = execute(
+                &sandbox,
+                SERVICES_CREDENTIALS,
+                "services-credentials.log",
+                evidence,
+                control,
+                Duration::from_mins(4),
+            )
+            .await
+            .and_then(|()| {
+                let log = super::process::read_log(&evidence.join("services-credentials.log"))?;
+                common::require_one_passed(&log)
+            });
+            report["service_credentials"] = json!(if outcome.is_ok() {
+                "passed"
+            } else {
+                "failed"
+            });
+        }
         let cleanup = Control::uncancelled()
             .bounded(
                 "VM destruction",
@@ -683,3 +709,9 @@ cat /proc/1/comm
 cat /proc/version
 cat /sys/fs/cgroup/cgroup.controllers
 "#;
+
+const SERVICES_CREDENTIALS: &str = concat!(
+    "SYROX_VM_SERVICE_CREDENTIALS=1 /evidence/libtests/fixtures/deps/syrox-engine--lib ",
+    "deployment::services::apply::preparation::credentials_vm::host_directory_credentials_reach_only_consumers ",
+    "--exact --ignored --nocapture --test-threads=1",
+);

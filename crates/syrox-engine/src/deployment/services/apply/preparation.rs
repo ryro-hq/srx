@@ -304,6 +304,11 @@ fn unit_name(installation: &str, process: &str) -> Result<SystemdUnitName> {
         ContentDigest::sha256(process.as_bytes())
     ))?)
 }
+
+#[cfg(test)]
+#[path = "tests/credentials_vm.rs"]
+mod credentials_vm;
+
 fn open_units(path: &Path, paths: &ServicesExecutionPaths) -> Result<OpenedPath> {
     let text = path.to_str().ok_or(PreparationError::Invalid(
         "non-UTF8 unit directory",

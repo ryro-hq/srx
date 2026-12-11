@@ -32,6 +32,17 @@ then builds and runs Hello, checks nginx over HTTP, stops it and uninstalls the
 CLI. Logs are retained as `onboarding.log`. GitHub attestations are checked
 separately by the release workflow; a candidate test is not release evidence.
 
+Acceptance also runs a system Services credential qualification in the
+disposable guest. Rebuild the pinned guest image if it predates the `polkitd`
+fixture dependency. The root test grants only its two units to the delegated
+`syrox` account, then uses the candidate CLI as that account. It checks that the
+reader receives the binary credential read-only, a sibling unit with the same
+UID cannot open it, and an apply with a missing grant leaves both running
+invocations and the recorded selection unchanged. It checks the fixture's
+plans, locks, Store, retained state, units and command streams for the synthetic
+value. The unit journal is checked in memory, not exported; the value-free
+result is recorded in `services-credentials.log` and `report.json`.
+
 Only explicitly whitelisted prose changes skip VM builds. The README and
 onboarding pages run the acceptance lanes even for prose-only changes. Unknown
 paths, code, std, contracts, dependencies, lock files and workflows run the

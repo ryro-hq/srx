@@ -505,7 +505,7 @@ fn operational_manifest(
             )
         })
         .collect();
-    validate_manifest::manifest(&manifest)?;
+    validate_manifest::manifest(&manifest, consumer.consumer().kind())?;
     Ok(manifest)
 }
 

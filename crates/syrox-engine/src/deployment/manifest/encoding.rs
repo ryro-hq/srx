@@ -10,6 +10,17 @@ pub(in crate::deployment) const MAX_ITEMS: usize = 65_536;
 const HEADER: &[u8] = formats::GENERATION_LINE.as_bytes();
 const SHELL_HEADER: &[u8] = formats::SHELL_SESSION_LINE.as_bytes();
 pub(crate) const CREDENTIALS_DIRECTORY: &str = "CREDENTIALS_DIRECTORY";
+pub(crate) const SECRET_DIRECTORY_PREFIX: &str = "/syrox/secrets/";
+
+/// Services supplies one more name=value entry when the command consumes credentials.
+pub(crate) fn credential_environment_fits(service: &str, entries: usize, bytes: usize) -> bool {
+    use crate::execution::configuration::{
+        MAX_RUNTIME_ENVIRONMENT_BYTES, MAX_RUNTIME_ENVIRONMENT_ENTRIES,
+    };
+    let injected = CREDENTIALS_DIRECTORY.len() + SECRET_DIRECTORY_PREFIX.len() + service.len() + 2;
+    entries < MAX_RUNTIME_ENVIRONMENT_ENTRIES
+        && bytes <= MAX_RUNTIME_ENVIRONMENT_BYTES.saturating_sub(injected)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,6 +163,8 @@ pub(crate) struct GenerationManifest {
     pub(in crate::deployment) session_states: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(in crate::deployment) secrets: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    private_secret_files: bool,
     pub(in crate::deployment) selections: BTreeSet<Selection>,
     pub(in crate::deployment) commands: BTreeMap<String, Invocation>,
     pub(in crate::deployment) exposures: BTreeMap<String, String>,
@@ -175,6 +188,7 @@ impl GenerationManifest {
             services: BTreeSet::new(),
             session_states: BTreeSet::new(),
             secrets: BTreeMap::new(),
+            private_secret_files: false,
             selections: BTreeSet::new(),
             commands: BTreeMap::new(),
             exposures: BTreeMap::new(),
@@ -197,10 +211,18 @@ impl GenerationManifest {
                 "Shell process restart is unsupported",
             ));
         }
-        if header == HEADER {
-            super::validate_manifest::services_credentials(self)?;
+        if self.private_secret_files && (header != SHELL_HEADER || self.secrets.is_empty()) {
+            return Err(GenerationError::Invalid(
+                "private secret files require Shell secret declarations",
+            ));
         }
-        super::validate_manifest::manifest(self)?;
+        let kind = if header == HEADER {
+            super::validate_manifest::services_credentials(self)?;
+            crate::plan::PlanConsumerKind::Services
+        } else {
+            crate::plan::PlanConsumerKind::Shell
+        };
+        super::validate_manifest::manifest(self, kind)?;
         let mut writer = BoundedWriter(header.to_vec());
         serde_json::to_writer(&mut writer, self)?;
         Ok(writer.0)
@@ -245,7 +267,8 @@ pub(crate) struct ShellSessionManifest {
     operational: GenerationManifest,
 }
 impl ShellSessionManifest {
-    pub(in crate::deployment) const fn new(operational: GenerationManifest) -> Self {
+    pub(in crate::deployment) fn new(mut operational: GenerationManifest) -> Self {
+        operational.private_secret_files = !operational.secrets.is_empty();
         Self {
             operational,
         }
@@ -255,11 +278,11 @@ impl ShellSessionManifest {
             .canonical_with_header(SHELL_HEADER)
     }
     pub(crate) fn decode_bounded(bytes: &[u8], expected_pin: ContentDigest) -> Result<Self> {
-        Ok(Self::new(GenerationManifest::decode_with_header(
-            bytes,
-            expected_pin,
-            SHELL_HEADER,
-        )?))
+        // Old snapshots remain inert evidence used to settle existing sessions.
+        // Only live preparation may create a new launch with the private-file role.
+        Ok(Self {
+            operational: GenerationManifest::decode_with_header(bytes, expected_pin, SHELL_HEADER)?,
+        })
     }
 }
 

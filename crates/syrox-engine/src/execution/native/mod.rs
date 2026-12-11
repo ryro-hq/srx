@@ -750,7 +750,7 @@ fn mount_request_bindings(
             }
         }
     }
-    secrets::mount_secrets(root, &request.mounts)
+    secrets::mount_secrets(root, &request.mounts, request.secret_delivery)
         .map_err(|error| io::Error::other(format!("sandbox credential setup: {error}")))
 }
 

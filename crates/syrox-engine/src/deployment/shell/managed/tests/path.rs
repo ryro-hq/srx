@@ -56,7 +56,7 @@ fn source(text: &str) -> String {
     let begin = text.find("services = [").unwrap();
     // The controlled fixture has exactly one Shell followed by its outputs close.
     let text = format!(
-        "{}services = [{services}]; }}; }}",
+        "{}private_secret_files = true; services = [{services}]; }}; }}",
         &text[..begin]
     );
     text.replace(

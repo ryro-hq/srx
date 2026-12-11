@@ -887,6 +887,36 @@ fn unsupported_shell_restart_fails_before_realization_or_state() {
 }
 
 #[test]
+fn services_plan_accounts_for_the_injected_credential_environment() {
+    let plan = |entries: usize, value_len: usize, last_len: usize| {
+        let environment = (0..entries).map(|i| {
+            let len = if i + 1 == entries { last_len } else { value_len };
+            let value = "x".repeat(len);
+            format!(r#"std::CommandEnvironment {{ name = "E{i:02}"; argument = std::CommandArgument::Literal("{value}"); }}"#)
+        }).collect::<Vec<_>>().join(",");
+        let service = format!(
+            r#"std::Service {{ id = "probe"; secrets = ["token"];
+            commands = [std::ServiceCommand {{ name = "run"; command = std::recipe_command(tools, "first");
+            arguments = [std::CommandArgument::SecretFile("token")]; environment = [{environment}]; }}]; }}"#
+        );
+        package_plan(
+            &selection_source("")
+                .replace("std::Shell", "std::Services")
+                .replace(
+                    "services = [];",
+                    &format!("services = [{service}];"),
+                ),
+        )
+    };
+    assert!(plan(127, 1, 1).is_ok());
+    assert!(plan(128, 1, 1).is_err());
+    // Sixteen E00..E15 entries each add five bytes for the name, '=' and NUL.
+    let last = 4096 - 16 * 5 - b"CREDENTIALS_DIRECTORY=/syrox/secrets/probe\0".len();
+    assert!(plan(16, 4096, last).is_ok());
+    assert!(plan(16, 4096, last + 1).is_err());
+}
+
+#[test]
 fn secret_files_require_declarations_and_services_refuses_public_exposure() {
     let service = r#"std::Service { id = "credentials"; secrets = ["token"];
         commands = [std::ServiceCommand { name = "run"; command = std::recipe_command(tools, "first");
@@ -897,7 +927,17 @@ fn secret_files_require_declarations_and_services_refuses_public_exposure() {
         "services = [];",
         &format!("services = [{service}];"),
     );
-    let plan = package_plan(&source).unwrap();
+    let error = package_plan(&source).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("private_secret_files = true")
+    );
+    let shell_source = source.replace(
+        "services = [",
+        "private_secret_files = true; services = [",
+    );
+    let plan = package_plan(&shell_source).unwrap();
     let consumer = plan.consumers().next().unwrap();
     assert_eq!(consumer.services()[0].secrets(), ["token"]);
     assert_eq!(
@@ -933,14 +973,14 @@ fn secret_files_require_declarations_and_services_refuses_public_exposure() {
             .is_err()
     );
     for rejected in [
-        source.replace("secrets = [\"token\"];", ""),
-        source.replace(
+        shell_source.replace("secrets = [\"token\"];", ""),
+        shell_source.replace(
             "secrets = [\"token\"];",
             "secrets = [\"token\", \"token\"];",
         ),
-        source.replace("\"token\"", "\"../secret\""),
+        shell_source.replace("\"token\"", "\"../secret\""),
         source.replace("std::Shell", "std::Services"),
-        source.replace(
+        shell_source.replace(
             "secrets = [\"token\"];",
             &format!(
                 "secrets = [{}];",
@@ -971,7 +1011,7 @@ fn declared_secret_limits_cover_per_service_and_consumer_boundaries() {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "outputs {{ shell: std::Shell = std::Shell {{ pkgs = []; services = [{services}]; }}; }}"
+            "outputs {{ shell: std::Shell = std::Shell {{ private_secret_files = true; pkgs = []; services = [{services}]; }}; }}"
         )
     }
     assert_eq!(

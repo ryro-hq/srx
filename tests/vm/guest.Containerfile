@@ -54,6 +54,7 @@ RUN apt-get update \
         libssl-dev \
         musl-tools \
         pkg-config \
+        polkitd \
         procps \
         python3 \
         systemd \
