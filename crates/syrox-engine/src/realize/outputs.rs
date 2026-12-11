@@ -601,7 +601,11 @@ pub(crate) fn realize_package(
                 context.options.configuration.artifacts(),
             )?;
             if let Some(artifact) = selection.select(&resolved.reference)?
-                && let Some(imported) = artifact.import(context.store()?, cancellation)?
+                && let Some(imported) = artifact.import(
+                    context.store()?,
+                    context.options.offline,
+                    cancellation,
+                )?
             {
                 return Ok(RealizedPackage::Catalog {
                     outputs: imported.outputs,

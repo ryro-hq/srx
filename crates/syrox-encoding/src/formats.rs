@@ -122,6 +122,12 @@ registry! {
         owner: "syrox_engine::catalog::artifacts",
         summary: "First element of the JSON array that identifies a catalog artifact recipe.",
     }
+    ARTIFACT_PUBLISHER_SIGNATURE = "syrox-artifact-publisher-signature" {
+        boundary: Persisted,
+        owner: "syrox_engine::catalog::artifacts::publisher",
+        summary: "Detached Ed25519 signature for an artifact descriptor; its header also separates the signed message from other uses of the key.",
+        forms { ARTIFACT_PUBLISHER_SIGNATURE_LINE = tag + "\n" },
+    }
 
     // syrox_engine::store
     STORE = "syrox-store" {

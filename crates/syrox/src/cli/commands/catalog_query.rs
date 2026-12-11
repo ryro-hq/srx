@@ -3,7 +3,10 @@ use std::fs;
 use std::io::Write as _;
 
 use syrox_engine::{
-    catalog::{Catalog, CatalogError, CatalogLock, LOCK_FILE},
+    catalog::{
+        Catalog, CatalogError, CatalogLock, LOCK_FILE,
+        artifacts::{sign_artifacts, write_authorized_artifacts},
+    },
     project::{
         CheckConfiguration, check_path_with, check_project_lock_with, lock_project_with,
         plan_project_package_with,
@@ -19,11 +22,39 @@ pub(super) fn execute(
     if let Command::New(arguments) = command {
         return super::catalog_authoring::generate(&arguments, checks);
     }
+    if let Command::SignArtifacts {
+        descriptor,
+        key_file,
+        public_key,
+        output,
+    } = command
+    {
+        let digest = if key_file.as_os_str() == "-" {
+            sign_artifacts(
+                &descriptor,
+                std::io::stdin().lock(),
+                public_key.as_bytes(),
+                &output,
+            )?
+        } else {
+            sign_artifacts(
+                &descriptor,
+                fs::File::open(key_file)?,
+                public_key.as_bytes(),
+                &output,
+            )?
+        };
+        return Ok(format!(
+            "signed artifact descriptor sha256 {digest}\nsignature {}",
+            output.display()
+        ));
+    }
     if let Command::AuthorizeArtifacts {
         path,
         release,
         evidence,
         output,
+        cache_output,
     } = command
     {
         let output = std::path::absolute(output)?;
@@ -35,24 +66,20 @@ pub(super) fn execute(
         {
             return Err("write the descriptor beside its bundles in --evidence".into());
         }
-        let descriptor = syrox_engine::catalog::artifacts::authorize_artifacts(
+        let cancellation = syrox_engine::cancellation::Cancellation::default();
+        let digest = write_authorized_artifacts(
             &path,
             &release,
             &evidence,
             checks,
-            &syrox_engine::cancellation::Cancellation::default(),
+            &cancellation,
+            &output,
+            cache_output.as_deref(),
         )?;
-        let bytes = descriptor.encode()?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&output)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
         return Ok(format!(
             "authorized local artifact descriptor {}\nsha256 {}\nReview and pin this descriptor in [artifacts] before use.",
             output.display(),
-            syrox_engine::store::ContentDigest::sha256(&bytes)
+            digest
         ));
     }
     if let Command::Generate {
@@ -91,6 +118,9 @@ pub(super) fn execute(
     }
     let path = match &command {
         Command::New(..)
+        | Command::SignArtifacts {
+            ..
+        }
         | Command::AuthorizeArtifacts {
             ..
         }
@@ -194,6 +224,9 @@ pub(super) fn execute(
             ..
         } => unreachable!("handled before admission"),
         Command::New(..)
+        | Command::SignArtifacts {
+            ..
+        }
         | Command::AuthorizeArtifacts {
             ..
         }

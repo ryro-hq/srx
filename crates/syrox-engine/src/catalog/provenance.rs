@@ -60,7 +60,7 @@ pub(super) fn download(url: &str, limit: u64, origin: &str) -> Result<Vec<u8>, C
             url,
             maximum_bytes: limit,
             policy: crate::acquire::https::HttpsTransportPolicy::default(),
-            test_certificate: None,
+            custom_roots: None,
             accept: None,
             hosts: Some(&[host]),
             redirect_origins: None,

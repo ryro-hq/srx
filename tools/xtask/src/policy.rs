@@ -317,7 +317,7 @@ pub(super) fn classify(base: &str, head: &str) -> Result {
 fn documentation(path: &str) -> bool {
     if matches!(
         path,
-        "README.md" | "docs/install.md" | "docs/first-ten-minutes.md"
+        "README.md" | "docs/install.md" | "docs/first-ten-minutes.md" | "docs/artifacts.md"
     ) {
         return false; // The onboarding commands are executed in the kernel lane.
     }
@@ -458,6 +458,7 @@ mod tests {
             "README.md",
             "docs/install.md",
             "docs/first-ten-minutes.md",
+            "docs/artifacts.md",
             "recipes/hello.srx",
             "docs/payload.sh",
             "new-format.unknown",

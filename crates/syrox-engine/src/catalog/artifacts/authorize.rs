@@ -15,6 +15,116 @@ pub fn authorize_artifacts(
     checks: &CheckConfiguration,
     cancellation: &Cancellation,
 ) -> Result<ArtifactDescriptor, ArtifactError> {
+    authorize(
+        catalog_path,
+        release_path,
+        evidence,
+        checks,
+        cancellation,
+        None,
+    )
+}
+
+/// Authorize the same qualified bundles and export their exact HTTPS cache layout.
+/// The cache directory must not exist; it is published only after the full inventory verifies.
+pub fn authorize_artifacts_for_cache(
+    catalog_path: &Path,
+    release_path: &Path,
+    evidence: &Path,
+    checks: &CheckConfiguration,
+    cancellation: &Cancellation,
+    cache_output: &Path,
+) -> Result<ArtifactDescriptor, ArtifactError> {
+    let mut export = export::CacheExport::new(cache_output)?;
+    let descriptor = authorize(
+        catalog_path,
+        release_path,
+        evidence,
+        checks,
+        cancellation,
+        Some(&mut export),
+    )?;
+    descriptor.encode()?;
+    check(cancellation)?;
+    export.publish()?;
+    Ok(descriptor)
+}
+
+/// Publish qualified outputs without replacement. With a cache, a retry may
+/// finish either half of the pair after verifying the existing contents.
+pub fn write_authorized_artifacts(
+    catalog_path: &Path,
+    release_path: &Path,
+    evidence: &Path,
+    checks: &CheckConfiguration,
+    cancellation: &Cancellation,
+    output: &Path,
+    cache_output: Option<&Path>,
+) -> Result<ContentDigest, ArtifactError> {
+    use std::{fs, io::ErrorKind, io::Write as _, os::unix::fs::PermissionsExt as _};
+
+    let output = std::path::absolute(output)?;
+    let parent = output
+        .parent()
+        .ok_or_else(|| invalid("descriptor output needs a parent directory"))?;
+    let mut export = cache_output
+        .map(export::CacheExport::new)
+        .transpose()?;
+    let bytes = authorize(
+        catalog_path,
+        release_path,
+        evidence,
+        checks,
+        cancellation,
+        export.as_mut(),
+    )?
+    .encode()?;
+    let mut staged = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o666))
+        .tempfile_in(parent)?;
+    staged.write_all(&bytes)?;
+    staged.as_file().sync_all()?;
+    check(cancellation)?;
+    if let Some(export) = export {
+        // Refuse a known descriptor conflict before installing a cache. Check
+        // again at publication because another writer can win in between.
+        match verify_descriptor(&output, &bytes) {
+            Err(ArtifactError::Io(err)) if err.kind() == ErrorKind::NotFound => {}
+            Ok(_) => {}
+            Err(err) => return Err(err),
+        }
+        export.publish_or_verify(&output, cancellation)?;
+        check(cancellation)?;
+    }
+    match staged.persist_noclobber(&output) {
+        Ok(_) => {}
+        Err(err) if cache_output.is_some() && err.error.kind() == ErrorKind::AlreadyExists => {
+            verify_descriptor(&output, &bytes)?.sync_all()?;
+        }
+        Err(err) => return Err(err.error.into()),
+    }
+    File::open(parent)?.sync_all()?;
+    Ok(ContentDigest::sha256(&bytes))
+}
+
+fn verify_descriptor(output: &Path, expected: &[u8]) -> Result<File, ArtifactError> {
+    let file = open_file(output)?;
+    if read_bounded(&file, expected.len() as u64)? != expected {
+        return Err(invalid(
+            "existing descriptor differs from authorized bytes",
+        ));
+    }
+    Ok(file)
+}
+
+fn authorize(
+    catalog_path: &Path,
+    release_path: &Path,
+    evidence: &Path,
+    checks: &CheckConfiguration,
+    cancellation: &Cancellation,
+    mut export: Option<&mut export::CacheExport>,
+) -> Result<ArtifactDescriptor, ArtifactError> {
     check(cancellation)?;
     let catalog = Catalog::load(catalog_path)?;
     let lock_bytes = read_file(
@@ -227,6 +337,14 @@ pub fn authorize_artifacts(
             || text("artifact")? != application.artifact.to_string()
         {
             return Err(invalid("qualification output changed"));
+        }
+        if let Some(export) = export.as_deref_mut() {
+            export.add(
+                &receiver,
+                &manifest,
+                pin(&manifest_sha256)?,
+                cancellation,
+            )?;
         }
         entries.push(ArtifactEntry {
             locked,

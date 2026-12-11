@@ -23,11 +23,12 @@ snippet() {
 
 journey() {
     local docs=$1
-    local install compare project hello services uninstall
+    local install compare project cache_client hello services uninstall
     install=$(snippet "$docs/install.md" install)
     compare=$(snippet "$docs/install.md" compare)
     uninstall=$(snippet "$docs/install.md" uninstall)
     project=$(snippet "$docs/first-ten-minutes.md" project)
+    cache_client=$(snippet "$docs/artifacts.md" cache-client)
     hello=$(snippet "$docs/first-ten-minutes.md" hello)
     services=$(snippet "$docs/first-ten-minutes.md" services)
 
@@ -61,6 +62,15 @@ rm -r -- "$payload"
 SH
     printf '%s\n' "$project"
     cat <<'SH'
+(
+    mkdir "$workspace/cache-client"
+    cd "$workspace/cache-client"
+SH
+    printf '%s\n' "$cache_client"
+    cat <<'SH'
+    srx build .#hello --dry-run > plan.txt
+    grep -Fxq 'export hello' plan.txt
+)
 hello_output=$(
     set -e
 SH
