@@ -424,7 +424,7 @@ impl TlsProbe {
         Ok(Self {
             client: Arc::new(
                 ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
+                    rustls::crypto::aws_lc_rs::default_provider(),
                 ))
                 .with_safe_default_protocol_versions()?
                 .with_root_certificates(roots)
@@ -823,12 +823,14 @@ mod https_tests {
         let certificate = CertificateDer::from_pem_slice(fixture.files[0].1.as_bytes()).unwrap();
         let key = PrivateKeyDer::from_pem_slice(fixture.files[1].1.as_bytes()).unwrap();
         let server = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_no_client_auth()
-                .with_single_cert(vec![certificate], key)
-                .unwrap(),
+            ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .unwrap(),
         );
         for (client, hostname, accepted) in [
             (&fixture.client, "localhost", true),
