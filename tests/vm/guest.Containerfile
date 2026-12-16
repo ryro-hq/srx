@@ -18,7 +18,7 @@ RUN apt-get update \
         pkg-config \
         xz-utils \
     && curl --fail --location \
-        https://mirrors.edge.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.tar.xz \
+        https://cdn.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.tar.xz \
         -o /tmp/util-linux.tar.xz \
     && printf '%s  /tmp/util-linux.tar.xz\n' \
         3452b260bbaa775d6e749ac3bb22111785003fc1f444970025c8da26dfa758e9 \
