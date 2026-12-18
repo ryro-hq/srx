@@ -1,4 +1,5 @@
 //! Query, admission and maintenance of the release inventory.
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 
@@ -116,6 +117,14 @@ pub(super) fn execute(
             "qualified {identity}: native execution and offline import passed"
         ));
     }
+    if let Command::Describe {
+        path,
+        name,
+        json,
+    } = command
+    {
+        return describe(&path, name.as_deref(), json, checks);
+    }
     let path = match &command {
         Command::New(..)
         | Command::SignArtifacts {
@@ -131,6 +140,9 @@ pub(super) fn execute(
             ..
         }
         | Command::ReleaseManifest {
+            ..
+        }
+        | Command::Describe {
             ..
         } => unreachable!("handled above"),
         Command::Add {
@@ -235,6 +247,9 @@ pub(super) fn execute(
         }
         | Command::ReleaseManifest {
             ..
+        }
+        | Command::Describe {
+            ..
         } => unreachable!("handled above"),
         Command::Add {
             ..
@@ -319,4 +334,48 @@ pub(super) fn execute(
             Ok("all previous version identities remain pinned".to_owned())
         }
     }
+}
+
+const MISSING: &str = "(no description)";
+
+/// Text keeps one export per paragraph; JSON carries the same data for tooling.
+fn describe(
+    path: &std::path::Path,
+    name: Option<&str>,
+    json: bool,
+    checks: &CheckConfiguration,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut exports = syrox_engine::project::describe_catalog_with(path, checks)?;
+    if let Some(name) = name {
+        exports.retain(|export| export.name == name);
+        if exports.is_empty() {
+            return Err(format!("the catalog does not export `{name}`").into());
+        }
+    }
+    if json {
+        return Ok(serde_json::to_string_pretty(&exports)?);
+    }
+    Ok(exports
+        .iter()
+        .map(|export| {
+            let mut text = format!(
+                "{} ({}, {})\n    {}",
+                export.name,
+                export.kind,
+                export.module,
+                export.description.as_deref().unwrap_or(MISSING)
+            );
+            for field in &export.fields {
+                write!(
+                    text,
+                    "\n    {}: {}",
+                    field.name,
+                    field.description.as_deref().unwrap_or(MISSING)
+                )
+                .expect("String write");
+            }
+            text
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n"))
 }

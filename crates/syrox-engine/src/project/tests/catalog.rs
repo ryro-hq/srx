@@ -284,3 +284,84 @@ fn authenticated_input_factory_flows_through_lock_check_and_plan() {
         ["zlib"]
     );
 }
+
+#[test]
+fn catalog_exports_carry_descriptions_through_reexports_and_report_the_missing_ones() {
+    let project = TempProject::new();
+    project.write(
+        "main.srx",
+        r#"inputs { catalog = "modules:recipes"; }
+         pub use catalog::hello::{hello, Selection};
+         pub use catalog::tools::helper;
+         #[description("Selection of the reference package.")]
+         pub type HelloSelection = catalog::hello::Selection;
+         fn private() -> Int { 1 }"#,
+    );
+    project.write(
+        "recipes/hello.srx",
+        r#"#[description("Exact release to select.")]
+        pub struct Selection {
+            #[description("Exact upstream version.")]
+            version: Str;
+            system: Str = "";
+        }
+        #[description("GNU Hello, the reference package.")]
+        pub fn hello(selection: Selection) -> Str { selection.version }
+        pub fn unexported() -> Int { 1 }"#,
+    );
+    project.write(
+        "recipes/tools.srx",
+        "pub fn helper() -> Int { 1 }",
+    );
+    let exports = describe_catalog_with(&project.0, &package_configuration()).unwrap();
+    assert_eq!(
+        exports
+            .iter()
+            .map(|export| (
+                export.name.as_str(),
+                export.kind,
+                export.module.as_str(),
+                export.description.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "HelloSelection",
+                "type",
+                "main",
+                Some("Selection of the reference package.")
+            ),
+            (
+                "Selection",
+                "struct",
+                "catalog::hello",
+                Some("Exact release to select.")
+            ),
+            (
+                "hello",
+                "function",
+                "catalog::hello",
+                Some("GNU Hello, the reference package.")
+            ),
+            ("helper", "function", "catalog::tools", None),
+        ]
+    );
+    assert_eq!(
+        exports[1]
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), field.description.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("version", Some("Exact upstream version.")),
+            ("system", None)
+        ]
+    );
+    let loaded = loader::load_project_linux(&project.0, &package_configuration()).unwrap();
+    let parsed = syrox_lang::syntax::parse_sources(&loaded.sources).unwrap();
+    let error = exports::require_descriptions(&loaded, &parsed).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid catalog: catalog exports need #[description(\"...\")]: Selection.system, helper"
+    );
+}
