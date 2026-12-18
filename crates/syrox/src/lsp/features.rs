@@ -381,6 +381,14 @@ pub(super) fn edit_range(
     }))
 }
 
+/// Attach a declaration's description and comments to a completion item.
+pub(super) fn documented(mut item: Value, documentation: &str) -> Value {
+    if !documentation.is_empty() {
+        item["documentation"] = json!(documentation);
+    }
+    item
+}
+
 pub(super) fn text_edit(range: impl Into<Value>, text: impl Into<Value>) -> Value {
     json!({"range":range.into(),"newText":text.into()})
 }

@@ -113,6 +113,37 @@ impl SemanticAnalysis {
         }))
     }
 
+    /// Description and comments of the declaration or field named at
+    /// `declaration`; empty when it has none.
+    pub fn documentation_of(
+        &self,
+        declaration: Span,
+        cancel: &AnalysisCancellation,
+    ) -> Result<&str, AnalysisCancelled> {
+        Ok(self
+            .symbol_index(cancel)?
+            .symbols
+            .get(&declaration)
+            .map_or("", |symbol| symbol.documentation.as_str()))
+    }
+
+    /// Documentation of an item. A published member reports its factory's.
+    pub fn item_documentation(
+        &self,
+        item: crate::resolver::ItemId,
+        cancel: &AnalysisCancellation,
+    ) -> Result<&str, AnalysisCancelled> {
+        let index = self.symbol_index(cancel)?;
+        Ok(index
+            .members
+            .get(&item)
+            .or_else(|| {
+                let declaration = self.items().nth(item.index())?.span();
+                index.symbols.get(&declaration)
+            })
+            .map_or("", |symbol| symbol.documentation.as_str()))
+    }
+
     pub fn fields_at(&self, source: SourceId, offset: u32, ty: &Ty) -> Vec<FieldInfo> {
         let Some(shape) = Ty::nominal_head(ty).and_then(|id| self.editor.shapes.get(&id)) else {
             return Vec::new();
@@ -219,6 +250,7 @@ impl SemanticAnalysis {
         index: &mut SymbolIndex,
         cancel: &AnalysisCancellation,
     ) -> Result<(), AnalysisCancelled> {
+        let descriptions = self.descriptions(cancel)?;
         for item in self.items() {
             cancel.check()?;
             if let Some(member) = self.resolved.published_member(item.id()) {
@@ -232,7 +264,7 @@ impl SemanticAnalysis {
                             .unwrap_or_default(),
                         origin.span(),
                         self.output_type(item.id()).cloned(),
-                        self.documentation_before(origin.span()),
+                        self.documentation(&descriptions, origin.span()),
                     );
                 }
                 continue;
@@ -257,7 +289,7 @@ impl SemanticAnalysis {
                 self.function_type(item.id())
                     .or_else(|| self.output_type(item.id()))
                     .cloned(),
-                self.documentation_before(item.span()),
+                self.documentation(&descriptions, item.span()),
             );
         }
         for local in self.locals() {
@@ -287,7 +319,7 @@ impl SemanticAnalysis {
                     field.declaration,
                     SemanticSymbolKind::Field,
                     Some(field.ty.clone()),
-                    self.documentation_before(field.declaration),
+                    self.documentation(&descriptions, field.declaration),
                 );
             }
             for (name, span, payload) in &shape.variants {
@@ -459,6 +491,60 @@ impl SemanticAnalysis {
         )
     }
 
+    /// `#[description("...")]` texts by the name they describe: a declaration
+    /// name or a struct field name.
+    fn descriptions(
+        &self,
+        cancel: &AnalysisCancellation,
+    ) -> Result<BTreeMap<Span, &str>, AnalysisCancelled> {
+        let mut descriptions = BTreeMap::new();
+        for file in self.resolved.parsed().iter() {
+            let mut pending: Vec<_> = file.program().items.iter().collect();
+            while let Some(item) = pending.pop() {
+                cancel.check()?;
+                let name = match &item.kind {
+                    ItemKind::Module(module) => {
+                        pending.extend(&module.items);
+                        continue;
+                    }
+                    ItemKind::Struct(declaration) => {
+                        for field in &declaration.fields {
+                            if let Some(description) = &field.description {
+                                descriptions.insert(field.name.span, description.text.as_str());
+                            }
+                        }
+                        &declaration.name
+                    }
+                    ItemKind::TypeAlias(declaration) => &declaration.name,
+                    ItemKind::Enum(declaration) => &declaration.name,
+                    ItemKind::Resource(declaration) | ItemKind::Value(declaration) => {
+                        &declaration.name
+                    }
+                    ItemKind::Function(declaration) => &declaration.name,
+                    ItemKind::Binding(declaration) => &declaration.name,
+                    ItemKind::Use(_)
+                    | ItemKind::Inputs(_)
+                    | ItemKind::Outputs(_)
+                    | ItemKind::Publication(_) => continue,
+                };
+                if let Some(description) = &item.description {
+                    descriptions.insert(name.span, description.text.as_str());
+                }
+            }
+        }
+        Ok(descriptions)
+    }
+
+    /// The description of a declaration, then the comment lines above it.
+    fn documentation(&self, descriptions: &BTreeMap<Span, &str>, declaration: Span) -> String {
+        let comments = self.documentation_before(declaration);
+        match descriptions.get(&declaration) {
+            Some(description) if comments.is_empty() => (*description).to_owned(),
+            Some(description) => format!("{description}\n\n{comments}"),
+            None => comments,
+        }
+    }
+
     fn documentation_before(&self, span: Span) -> String {
         let Some(source) = self.sources.get(span.source_id()) else {
             return String::new();
@@ -469,6 +555,10 @@ impl SemanticAnalysis {
         };
         let mut lines = Vec::new();
         for line in before[..line].lines().rev().take(32) {
+            // Comments above an attribute still document the declaration.
+            if lines.is_empty() && line.trim().starts_with("#[") {
+                continue;
+            }
             let Some(comment) = line.trim().strip_prefix("//") else {
                 break;
             };

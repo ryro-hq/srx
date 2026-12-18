@@ -335,3 +335,216 @@ fn failed_item_restores_depth_and_recovery_preserves_consumed_syntax() {
     assert!(matches!(item.kind, ItemKind::TypeAlias(_)));
     assert_eq!(parser.depth, 0);
 }
+
+#[test]
+fn descriptions_attach_to_declarations_and_fields_as_metadata() {
+    let source = Source::new(
+        "described.srx",
+        r#"#[description("Selects an exact release.")]
+pub fn make() -> Settings { Settings {} }
+#[description("Port settings.")] struct Settings {
+    #[description("TCP port.")] #[key("listen-port")] listen: Port;
+    #[key("other-port")]
+    #[description("Fallback port.")]
+    other: Port;
+    plain: Port;
+}
+#[description("A TCP port.")] pub value Port(int);
+impl Settings { #[description("Reads the port.")] fn port(settings: Self) -> Port { settings.listen } }
+fn undescribed() -> Port { 1 }
+"#,
+    )
+    .unwrap();
+    let program = analyze(&source).unwrap();
+    let text = |span: Span| &source.text()[span.range()];
+
+    let make = &program.items[0];
+    let description = make.description.as_ref().unwrap();
+    assert_eq!(description.text, "Selects an exact release.");
+    assert_eq!(
+        text(description.span),
+        r#"#[description("Selects an exact release.")]"#
+    );
+    // The declaration span still starts at the declaration, not the attribute.
+    assert!(text(make.span).starts_with("pub fn make"));
+
+    let ItemKind::Struct(settings) = &program.items[1].kind else {
+        panic!("expected struct");
+    };
+    assert_eq!(
+        program.items[1]
+            .description
+            .as_ref()
+            .unwrap()
+            .text,
+        "Port settings."
+    );
+    let fields: Vec<_> = settings
+        .fields
+        .iter()
+        .map(|field| {
+            (
+                field.name.text.as_str(),
+                field.key.as_deref(),
+                field
+                    .description
+                    .as_ref()
+                    .map(|d| d.text.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("listen", Some("listen-port"), Some("TCP port.")),
+            (
+                "other",
+                Some("other-port"),
+                Some("Fallback port.")
+            ),
+            ("plain", None, None),
+        ]
+    );
+    assert_eq!(
+        program.items[2]
+            .description
+            .as_ref()
+            .unwrap()
+            .text,
+        "A TCP port."
+    );
+    let ItemKind::Module(methods) = &program.items[3].kind else {
+        panic!("expected methods");
+    };
+    let described: Vec<_> = methods
+        .items
+        .iter()
+        .filter_map(|item| item.description.as_ref())
+        .map(|description| description.text.as_str())
+        .collect();
+    assert_eq!(described, ["Reads the port."]);
+    assert!(program.items[4].description.is_none());
+}
+
+#[test]
+fn description_length_is_counted_in_characters_up_to_the_limit() {
+    for (character, count, accepted) in [
+        ('a', 80, true),
+        ('é', 80, true),
+        ('a', 81, false),
+        ('é', 81, false),
+    ] {
+        let description: String = std::iter::repeat_n(character, count).collect();
+        let source = Source::new(
+            "length.srx",
+            format!("#[description(\"{description}\")] value I(int);"),
+        )
+        .unwrap();
+        match analyze(&source) {
+            Ok(program) => {
+                assert!(accepted, "{count} `{character}` must be rejected");
+                assert_eq!(
+                    program.items[0]
+                        .description
+                        .as_ref()
+                        .unwrap()
+                        .text,
+                    description
+                );
+            }
+            Err(errors) => {
+                assert!(
+                    !accepted,
+                    "{count} `{character}` must be accepted"
+                );
+                assert_eq!(errors.len(), 1);
+                assert_eq!(
+                    errors[0].message,
+                    "description exceeds 80 characters"
+                );
+                assert_eq!(
+                    errors[0].note.as_deref(),
+                    Some("this description has 81 characters")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_descriptions_and_attributes_report_one_precise_error() {
+    for (text, message) in [
+        (
+            r#"#[description("for ${name}")] value I(int);"#,
+            "description must be a literal string",
+        ),
+        (
+            r#"#[description("")] value I(int);"#,
+            "description must not be empty",
+        ),
+        (
+            r#"#[description("   ")] value I(int);"#,
+            "description must not be empty",
+        ),
+        (
+            r#"#[description(" padded")] value I(int);"#,
+            "description must not start or end with whitespace",
+        ),
+        (
+            r#"#[description("two\nlines")] value I(int);"#,
+            "description must be a single line",
+        ),
+        (
+            r#"#[description("tab\tstop")] value I(int);"#,
+            "description must be a single line",
+        ),
+        (
+            "#[description(\"\"\"block\"\"\")] value I(int);",
+            "description must be a single line",
+        ),
+        (
+            r#"#[description("one")] #[description("two")] value I(int);"#,
+            "duplicate `description` attribute",
+        ),
+        (
+            r#"struct S { #[description("one")] #[description("two")] x: I; }"#,
+            "duplicate `description` attribute",
+        ),
+        (
+            r#"struct S { #[key("a")] #[key("b")] x: I; }"#,
+            "duplicate `key` attribute",
+        ),
+        (
+            r#"#[description("Imports.")] use a::b;"#,
+            "this declaration does not accept a description",
+        ),
+        (
+            r#"#[description("A module.")] mod m {}"#,
+            "this declaration does not accept a description",
+        ),
+        (
+            r#"#[description("Results.")] outputs {}"#,
+            "this declaration does not accept a description",
+        ),
+        (
+            r#"#[doc("Long text.")] value I(int);"#,
+            "unknown attribute",
+        ),
+        (
+            r#"#[key("name")] value I(int);"#,
+            "unknown attribute",
+        ),
+        (
+            r#"struct S { #[doc("Long text.")] x: I; }"#,
+            "unknown field attribute",
+        ),
+    ] {
+        let source = Source::new("invalid.srx", text).unwrap();
+        let errors = analyze(&source).unwrap_err();
+        let messages: Vec<_> = errors
+            .iter()
+            .map(|error| error.message.as_str())
+            .collect();
+        assert_eq!(messages, [message], "{text}");
+    }
+}

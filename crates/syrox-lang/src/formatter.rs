@@ -80,7 +80,7 @@ fn format(
             writer.newline = true;
             continue;
         }
-        if let Some((kind, multiline)) = closing
+        if let Some((kind, multiline, _)) = closing
             && (kind == TokenKind::LeftBrace || multiline)
         {
             writer.newline = previous.is_some_and(|previous| previous.kind != kind);
@@ -95,7 +95,7 @@ fn format(
             TokenKind::Comma => {
                 writer.newline = stack
                     .last()
-                    .is_some_and(|&(kind, multiline)| kind == TokenKind::LeftBrace || multiline);
+                    .is_some_and(|&(kind, multiline, _)| kind == TokenKind::LeftBrace || multiline);
             }
             TokenKind::RightBrace => {
                 writer.newline = next.is_some_and(|next| {
@@ -112,10 +112,19 @@ fn format(
             }
             _ => {}
         }
+        // A description stays on its own line above what it describes.
+        if closing.is_some_and(|(_, _, description)| description) {
+            writer.newline = true;
+        }
         if opens(token.kind) {
             let multiline =
                 widths[index] > 0 && writer.column.saturating_add(widths[index] - 1) > 100;
-            stack.push((token.kind, multiline));
+            let description = token.kind == TokenKind::LeftBracket
+                && previous.is_some_and(|previous| previous.kind == TokenKind::Hash)
+                && next.is_some_and(|next| {
+                    next.kind == TokenKind::Ident && text(source, next) == "description"
+                });
+            stack.push((token.kind, multiline, description));
             writer.newline |= multiline;
         }
     }
@@ -431,6 +440,29 @@ line two with $shell and \\slashes
         assert_eq!(
             result,
             "pub publish(factories, recipe): std::Recipe;\n"
+        );
+        assert_eq!(formatted(&result), result);
+    }
+    #[test]
+    fn descriptions_take_their_own_line_and_keys_stay_beside_the_field() {
+        let input = r#"#[description("Makes it.")]pub fn make()->T{x}struct S{#[description("Port.")]#[key("p")]port:Port;#[key("q")]other:Port;}mod m{#[description("Inner.")]value I(int);}"#;
+        let result = formatted(input);
+        assert_eq!(
+            result,
+            r#"#[description("Makes it.")]
+pub fn make() -> T {
+    x
+}
+struct S {
+    #[description("Port.")]
+    #[key("p")] port: Port;
+    #[key("q")] other: Port;
+}
+mod m {
+    #[description("Inner.")]
+    value I(int);
+}
+"#
         );
         assert_eq!(formatted(&result), result);
     }

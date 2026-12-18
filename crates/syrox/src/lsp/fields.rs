@@ -1,12 +1,12 @@
 use super::{
     Server,
-    features::{edit_range, text_edit},
+    features::{documented, edit_range, text_edit},
 };
 use serde_json::{Value, json};
 use syrox_lang::{
-    analysis::SemanticAnalysis, checker::Ty, line_index::LineIndex, resolver::ResolvedTarget,
-    source::SourceId, syntax::ParsedFile, syntax::SyntaxKind, syntax::SyntaxToken,
-    syntax::SyntaxTokenKind as Token,
+    analysis::AnalysisCancellation, analysis::SemanticAnalysis, checker::Ty, line_index::LineIndex,
+    resolver::ResolvedTarget, source::SourceId, syntax::ParsedFile, syntax::SyntaxKind,
+    syntax::SyntaxToken, syntax::SyntaxTokenKind as Token,
 };
 
 impl Server {
@@ -95,7 +95,15 @@ impl Server {
             .map(|field| {
                 let detail = analysis.display_type(&field.ty);
                 let edit = text_edit(range.clone(), field.name.clone());
-                json!({ "label": field.name, "kind": 5, "detail": detail, "textEdit": edit })
+                documented(
+                    json!({ "label": field.name, "kind": 5, "detail": detail, "textEdit": edit }),
+                    analysis
+                        .documentation_of(
+                            field.declaration,
+                            &AnalysisCancellation::default(),
+                        )
+                        .unwrap_or_default(),
+                )
             })
             .collect();
         items.extend(methods.into_iter().filter_map(|method| {
@@ -104,7 +112,12 @@ impl Server {
                 return None;
             }
             let detail = analysis.function_type(method.id()).map(|ty| analysis.display_type(ty));
-            Some(json!({"label": name, "kind": 2, "detail": detail, "textEdit": text_edit(range.clone(), name.clone())}))
+            Some(documented(
+                json!({"label": name, "kind": 2, "detail": detail, "textEdit": text_edit(range.clone(), name.clone())}),
+                analysis
+                    .item_documentation(method.id(), &AnalysisCancellation::default())
+                    .unwrap_or_default(),
+            ))
         }));
         let incomplete = items.len() >= 256 || analysis.editor_facts_truncated();
         items.truncate(256);
@@ -347,9 +360,15 @@ impl Server {
         let items: Vec<_> = fields.into_iter().filter(|field| field.name.starts_with(prefix) && !existing.contains(&field.name.as_str()))
             .map(|field| {
                 let status = if field.has_default { "default" } else { "required" };
-                json!({"label":field.name,"kind":5,"detail":format!("{} ({status})", analysis.display_type(&field.ty)),
-                    "sortText":format!("{}:{}",u8::from(field.has_default),field.name),
-                    "textEdit":text_edit(range.clone(), field.name)})
+                let documentation = analysis
+                    .documentation_of(field.declaration, &AnalysisCancellation::default())
+                    .unwrap_or_default();
+                documented(
+                    json!({"label":field.name,"kind":5,"detail":format!("{} ({status})", analysis.display_type(&field.ty)),
+                        "sortText":format!("{}:{}",u8::from(field.has_default),field.name),
+                        "textEdit":text_edit(range.clone(), field.name)}),
+                    documentation,
+                )
             }).collect();
         Some(json!({"isIncomplete":incomplete,"items":items}))
     }

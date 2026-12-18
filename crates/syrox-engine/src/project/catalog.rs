@@ -1,5 +1,5 @@
 //! Instantiate every required selector using the loader's authenticated domains.
-use super::{CheckConfiguration, loader};
+use super::{CheckConfiguration, exports, loader};
 use crate::{
     catalog::{Catalog, CatalogError},
     store::ContentDigest,
@@ -27,6 +27,7 @@ pub fn check_catalog_with(
     })?;
     let parsed = parse_sources(&loaded.sources)
         .map_err(|errors| invalid(format!("catalog syntax: {errors:?}")))?;
+    exports::require_descriptions(&loaded, &parsed)?;
     let namespace = |file: &str| -> Result<(String, syrox_lang::source::SourceId), CatalogError> {
         for input in loaded.inputs() {
             let Some(directory) = input.locator().strip_prefix("modules:") else {

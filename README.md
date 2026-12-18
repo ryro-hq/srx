@@ -313,6 +313,10 @@ ordinary functions require compatible branches and exhaustive matches.
 Qualification builds and runs each required combination and verifies offline
 bundle import; a missing or failed combination prevents a release manifest.
 
+`srx catalog describe PATH [NAME] [--json]` lists every declaration the catalog exports
+from its root `main.srx` with its `#[description]`, and the fields of exported
+structs. `srx catalog check` rejects an export or field that has none.
+
 ## Contributing
 
 Run `cargo xtask check` from the core checkout, `cargo xtask fmt` to format

@@ -149,8 +149,27 @@ impl Path {
 pub struct Item {
     pub kind: ItemKind,
     pub public: bool,
+    /// Authoring metadata from `#[description("...")]`; never evaluated.
+    pub description: Option<Description>,
+    /// The declaration itself, starting after any attributes.
     pub span: Span,
 }
+
+/// One line of plain text that describes a declaration or a struct field.
+///
+/// Editors and catalog tooling display it. It is not part of any evaluated
+/// value, so it cannot change a recipe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Description {
+    /// Decoded text: one non-empty line of at most
+    /// [`MAX_DESCRIPTION_CHARACTERS`] characters.
+    pub text: String,
+    /// The complete attribute, from `#` to `]`.
+    pub span: Span,
+}
+
+/// Longest accepted description, counted in Unicode scalar values.
+pub const MAX_DESCRIPTION_CHARACTERS: usize = 80;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemKind {
@@ -273,6 +292,7 @@ pub struct TypeParameter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
     pub key: Option<String>,
+    pub description: Option<Description>,
     pub name: Ident,
     pub ty: Type,
     pub default: Option<Expression>,
