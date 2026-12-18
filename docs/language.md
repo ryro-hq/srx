@@ -178,9 +178,13 @@ outputs {
 
 `#[description("...")]` attaches one line of plain text to a declaration or a
 struct field. Write it before a `let`, `fn`, `struct`, `enum`, `type`, `value`
-or `resource` declaration, with or without `pub`, or before a field. Editors and
-catalog tooling display the text. It is metadata: it is never evaluated and is
-not part of any value, so it cannot change a recipe.
+or `resource` declaration, with or without `pub`, or before a field. It is
+metadata: it is never evaluated and is not part of any value, so it cannot
+change a recipe.
+
+The language server shows the description when you hover a declaration, a field
+or any use of one, and as the documentation of a completion item. Comment lines
+directly above the declaration follow the description.
 
 A description is a literal string on a single line. It cannot be empty, start
 or end with whitespace, contain `${...}` interpolation or exceed 80 characters.
