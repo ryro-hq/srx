@@ -6,11 +6,11 @@
 
 use crate::syntax::lexer::{Keyword, Token, TokenKind, is_keyword, lex};
 use crate::syntax::{
-    Block, Enum, Expression, ExpressionKind, Field, Function, Ident, Input, Inputs, IntegerLiteral,
-    Item, ItemKind, Literal, MatchArm, Module, Output, OutputKind, Outputs, Parameter,
-    ParsedProgram, ParsedSource, ParsedSources, Path, Pattern, Primitive, PrimitiveDeclaration,
-    Refinement, RefinementKind, Statement, StatementKind, StringLiteral, StringPart, Struct,
-    StructField, Type, TypeAlias, TypeKind, TypeParameter, Use,
+    Block, Description, Enum, Expression, ExpressionKind, Field, Function, Ident, Input, Inputs,
+    IntegerLiteral, Item, ItemKind, Literal, MatchArm, Module, Output, OutputKind, Outputs,
+    Parameter, ParsedProgram, ParsedSource, ParsedSources, Path, Pattern, Primitive,
+    PrimitiveDeclaration, Refinement, RefinementKind, Statement, StatementKind, StringLiteral,
+    StringPart, Struct, StructField, Type, TypeAlias, TypeKind, TypeParameter, Use,
 };
 use crate::{
     MAX_DIAGNOSTICS, MAX_SYNTAX_DEPTH as MAX_DEPTH, diagnostic::Diagnostic,

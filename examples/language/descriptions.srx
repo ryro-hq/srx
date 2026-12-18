@@ -1,0 +1,19 @@
+#[description("TCP port a service listens on.")]
+value Port(int) where 1 ..= 65535;
+#[description("Settings of the example web service.")]
+struct Settings {
+    #[description("Port the server binds.")]
+    port: Port = 8080;
+    #[description("Name shown in the status line.")]
+    #[key("display-name")] label: ConfigText = "web";
+}
+#[description("Renders the status line of a service.")]
+pub fn status(settings: Settings) -> ConfigText {
+    "${settings.label}:${settings.port}"
+}
+let settings: Settings = {
+    port = 3000;
+};
+outputs {
+    result: ConfigText = status(settings);
+}

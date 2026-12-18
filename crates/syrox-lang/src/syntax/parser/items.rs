@@ -1,9 +1,18 @@
+use crate::syntax::MAX_DESCRIPTION_CHARACTERS;
+
 use super::{
-    Block, Diagnostic, Enum, Field, Function, Ident, Input, Inputs, Item, ItemKind, Keyword,
-    MAX_DIAGNOSTICS, Module, Output, OutputKind, Outputs, Parameter, Parser, Primitive,
+    Block, Description, Diagnostic, Enum, Field, Function, Ident, Input, Inputs, Item, ItemKind,
+    Keyword, MAX_DIAGNOSTICS, Module, Output, OutputKind, Outputs, Parameter, Parser, Primitive,
     PrimitiveDeclaration, Refinement, RefinementKind, Span, Statement, StatementKind, Struct,
     SyntaxKind, Token, TokenKind, Type, TypeAlias, TypeKind, TypeParameter, Use,
 };
+
+/// Attributes written before one declaration or struct field.
+#[derive(Default)]
+struct Attributes {
+    key: Option<String>,
+    description: Option<Description>,
+}
 
 impl Parser<'_> {
     pub(super) fn parse_items(&mut self, nested: bool) -> Vec<Item> {
@@ -221,6 +230,7 @@ impl Parser<'_> {
         ];
         Item {
             public: false,
+            description: None,
             span,
             kind: ItemKind::Outputs(Outputs {
                 entries: vec![Output {
@@ -269,6 +279,7 @@ impl Parser<'_> {
     }
 
     fn parse_item_inner(&mut self) -> Option<Item> {
+        let attributes = self.parse_attributes(false)?;
         let token = self.advance()?;
         let public = token.kind == TokenKind::Keyword(Keyword::Pub);
         let declaration = if public {
@@ -305,6 +316,28 @@ impl Parser<'_> {
                 "`pub` requires a module, type, value, function or import declaration",
                 declaration.span,
             ));
+            return None;
+        }
+        if let Some(description) = &attributes.description
+            && !matches!(
+                keyword,
+                Keyword::Let
+                    | Keyword::Fn
+                    | Keyword::Struct
+                    | Keyword::Opaque
+                    | Keyword::Type
+                    | Keyword::Enum
+                    | Keyword::Value
+                    | Keyword::Resource
+            )
+        {
+            self.error(
+                Diagnostic::error(
+                    "this declaration does not accept a description",
+                    description.span,
+                )
+                .with_note("describe a binding, function, struct, enum, type, value or resource"),
+            );
             return None;
         }
         let start = token.span;
@@ -400,8 +433,174 @@ impl Parser<'_> {
         Some(Item {
             kind,
             public,
+            description: attributes.description,
             span: start.join(end),
         })
+    }
+
+    /// Parse the `#[...]` attributes before a declaration or a struct field.
+    ///
+    /// An unknown or repeated attribute, or a description that breaks a format
+    /// rule, is reported and dropped. The declaration it annotates still
+    /// parses, so one mistake produces one error.
+    fn parse_attributes(&mut self, field: bool) -> Option<Attributes> {
+        let mut attributes = Attributes::default();
+        let mut described = false;
+        while let Some(hash) = self.consume(TokenKind::Hash) {
+            self.expect(TokenKind::LeftBracket, "expected `[` after `#`")?;
+            let attribute = self.ident(if field {
+                "expected field attribute"
+            } else {
+                "expected attribute"
+            })?;
+            match attribute.text.as_str() {
+                "key" if field => {
+                    self.expect(TokenKind::LeftParen, "expected `(` after `key`")?;
+                    let literal = self.string_literal()?;
+                    let mut key = String::new();
+                    for part in &literal.parts {
+                        if let super::StringPart::Text {
+                            source,
+                            ..
+                        } = part
+                        {
+                            crate::syntax::decode_text_into(source, &mut key)?;
+                        } else {
+                            self.error(Diagnostic::error(
+                                "external key must be a literal string",
+                                literal.span,
+                            ));
+                            return None;
+                        }
+                    }
+                    self.expect(TokenKind::RightParen, "expected `)` after key")?;
+                    self.expect(
+                        TokenKind::RightBracket,
+                        "expected `]` after attribute",
+                    )?;
+                    if attributes.key.is_some() {
+                        self.error(Diagnostic::error(
+                            "duplicate `key` attribute",
+                            attribute.span,
+                        ));
+                    } else {
+                        attributes.key = Some(key);
+                    }
+                }
+                "description" => {
+                    self.expect(
+                        TokenKind::LeftParen,
+                        "expected `(` after `description`",
+                    )?;
+                    let literal = self.string_literal()?;
+                    self.expect(
+                        TokenKind::RightParen,
+                        "expected `)` after description",
+                    )?;
+                    let close = self.expect(
+                        TokenKind::RightBracket,
+                        "expected `]` after attribute",
+                    )?;
+                    if described {
+                        self.error(Diagnostic::error(
+                            "duplicate `description` attribute",
+                            attribute.span,
+                        ));
+                    } else {
+                        described = true;
+                        attributes.description =
+                            self.description(&literal, hash.span.join(close.span));
+                    }
+                }
+                _ => {
+                    self.error(Diagnostic::error(
+                        if field {
+                            "unknown field attribute"
+                        } else {
+                            "unknown attribute"
+                        },
+                        attribute.span,
+                    ));
+                    self.skip_attribute();
+                }
+            }
+        }
+        Some(attributes)
+    }
+
+    /// Skip the rest of an unknown attribute, through its closing `]`, so the
+    /// declaration after it is still read. Stops early at a token that cannot
+    /// belong to an attribute.
+    fn skip_attribute(&mut self) {
+        let mut depth = 1_usize;
+        while let Some(token) = self.peek() {
+            match token.kind {
+                TokenKind::LeftBracket => depth += 1,
+                TokenKind::RightBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.advance();
+                        return;
+                    }
+                }
+                TokenKind::Semicolon | TokenKind::LeftBrace | TokenKind::RightBrace => return,
+                _ => {}
+            }
+            self.advance();
+        }
+    }
+
+    /// Decode a description and enforce its format: one non-empty line of
+    /// literal text within [`MAX_DESCRIPTION_CHARACTERS`].
+    fn description(&mut self, literal: &super::StringLiteral, span: Span) -> Option<Description> {
+        let mut text = String::new();
+        for part in &literal.parts {
+            let super::StringPart::Text {
+                source,
+                ..
+            } = part
+            else {
+                self.error(Diagnostic::error(
+                    "description must be a literal string",
+                    literal.span,
+                ));
+                return None;
+            };
+            if crate::syntax::decode_text_into(source, &mut text).is_none() {
+                self.error(Diagnostic::error(
+                    "description has an invalid escape",
+                    literal.span,
+                ));
+                return None;
+            }
+        }
+        let characters = text.chars().count();
+        let problem = if literal.source.starts_with("\"\"\"") || text.chars().any(char::is_control)
+        {
+            Diagnostic::error("description must be a single line", literal.span)
+        } else if text.trim().is_empty() {
+            Diagnostic::error("description must not be empty", literal.span)
+        } else if text.trim() != text {
+            Diagnostic::error(
+                "description must not start or end with whitespace",
+                literal.span,
+            )
+        } else if characters > MAX_DESCRIPTION_CHARACTERS {
+            Diagnostic::error(
+                format!("description exceeds {MAX_DESCRIPTION_CHARACTERS} characters"),
+                literal.span,
+            )
+            .with_note(format!(
+                "this description has {characters} characters"
+            ))
+        } else {
+            return Some(Description {
+                text,
+                span,
+            });
+        };
+        self.error(problem);
+        None
     }
 
     fn parse_trait(&mut self, start: Span) -> Option<(ItemKind, Span)> {
@@ -463,6 +662,7 @@ impl Parser<'_> {
                 items.push(Item {
                     kind: ItemKind::Function(function),
                     public: true,
+                    description: None,
                     span: method_start.join(end),
                 });
             }
@@ -532,6 +732,7 @@ impl Parser<'_> {
             0,
             Item {
                 public: false,
+                description: None,
                 span: for_span.join(target.span),
                 kind: ItemKind::TypeAlias(TypeAlias {
                     name: Ident {
@@ -783,43 +984,7 @@ impl Parser<'_> {
         }
         let (fields, valid) = self.semicolon_entries(SyntaxKind::Field, |parser| {
             let field_start = parser.peek()?.span;
-            let key = if parser.consume(TokenKind::Hash).is_some() {
-                parser.expect(TokenKind::LeftBracket, "expected `[` after `#`")?;
-                let attribute = parser.ident("expected field attribute")?;
-                if attribute.text != "key" {
-                    parser.error(Diagnostic::error(
-                        "unknown field attribute",
-                        attribute.span,
-                    ));
-                    return None;
-                }
-                parser.expect(TokenKind::LeftParen, "expected `(` after `key`")?;
-                let literal = parser.string_literal()?;
-                let mut key = String::new();
-                for part in &literal.parts {
-                    if let super::StringPart::Text {
-                        source,
-                        ..
-                    } = part
-                    {
-                        crate::syntax::decode_text_into(source, &mut key)?;
-                    } else {
-                        parser.error(Diagnostic::error(
-                            "external key must be a literal string",
-                            literal.span,
-                        ));
-                        return None;
-                    }
-                }
-                parser.expect(TokenKind::RightParen, "expected `)` after key")?;
-                parser.expect(
-                    TokenKind::RightBracket,
-                    "expected `]` after attribute",
-                )?;
-                Some(key)
-            } else {
-                None
-            };
+            let attributes = parser.parse_attributes(true)?;
             let field_name = parser.ident("expected field name")?;
             parser.expect(TokenKind::Colon, "expected `:` after field name")?;
             let ty = parser.parse_type()?;
@@ -830,7 +995,8 @@ impl Parser<'_> {
             };
             let end = parser.expect(TokenKind::Semicolon, "expected `;` after field")?;
             Some(Field {
-                key,
+                key: attributes.key,
+                description: attributes.description,
                 name: field_name,
                 ty,
                 default,

@@ -174,6 +174,47 @@ outputs {
 }
 ```
 
+## Descriptions
+
+`#[description("...")]` attaches one line of plain text to a declaration or a
+struct field. Write it before a `let`, `fn`, `struct`, `enum`, `type`, `value`
+or `resource` declaration, with or without `pub`, or before a field. Editors and
+catalog tooling display the text. It is metadata: it is never evaluated and is
+not part of any value, so it cannot change a recipe.
+
+A description is a literal string on a single line. It cannot be empty, start
+or end with whitespace, contain `${...}` interpolation or exceed 80 characters.
+A declaration or field accepts at most one. `srx project check` reports a
+violation at the attribute. A field can carry both a description and
+`#[key("...")]`, in either order.
+
+`srx fmt` puts a description on its own line above what it describes and leaves
+`#[key("...")]` beside its field.
+
+<!-- example: descriptions.srx -->
+
+```srx
+#[description("TCP port a service listens on.")]
+value Port(int) where 1 ..= 65535;
+#[description("Settings of the example web service.")]
+struct Settings {
+    #[description("Port the server binds.")]
+    port: Port = 8080;
+    #[description("Name shown in the status line.")]
+    #[key("display-name")] label: ConfigText = "web";
+}
+#[description("Renders the status line of a service.")]
+pub fn status(settings: Settings) -> ConfigText {
+    "${settings.label}:${settings.port}"
+}
+let settings: Settings = {
+    port = 3000;
+};
+outputs {
+    result: ConfigText = status(settings);
+}
+```
+
 ## Modules and public interfaces
 
 Use `inputs { pkgs = "path:../srx-pkgs"; }` to consume the locked
