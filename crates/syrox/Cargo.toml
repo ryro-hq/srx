@@ -28,14 +28,14 @@ url = "=2.5.9"
 [target.'cfg(target_os = "linux")'.dependencies]
 flate2 = "=1.1.11"
 libc = "=1.0.0-alpha.5"
-rcgen = { version = "=0.14.11", default-features = false, features = ["pem", "aws_lc_rs"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["pem", "aws_lc_rs"] }
 rustix = { version = "=1.1.6", features = ["fs"] }
-rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile = "=3.27.0"
 xattr = "=1.7.0"
 
 [dev-dependencies]
-microsandbox = { version = "=0.7.3", default-features = false, features = ["local", "net"] }
+microsandbox = { version = "=0.8.4", default-features = false, features = ["local", "net"] }
 tempfile = "=3.27.0"
 serde = { version = "=1.0.230", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "signal", "macros"] }
