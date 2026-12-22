@@ -37,11 +37,17 @@ mod managed;
 #[cfg(target_os = "linux")]
 pub(crate) mod outputs;
 #[cfg(target_os = "linux")]
+mod source;
+#[cfg(target_os = "linux")]
+mod system;
+#[cfg(target_os = "linux")]
 pub use commands::{
     CommandError, ResolvedCommand, realize_command, resolve_command, resolve_plan_command,
 };
 #[cfg(target_os = "linux")]
 pub use outputs::{ResolvedOutput, realize_output, resolve_plan_output};
+#[cfg(target_os = "linux")]
+pub use system::acquire_system_build_sources;
 
 /// Invocation policy shared by build and output realization. Cancellation and
 /// progress belong to each request, rather than to this configuration.
@@ -145,6 +151,8 @@ pub enum RealizeError {
         "managed build is not configured; set all fields in [build.managed] including the pinned worker and explicit manager scope"
     )]
     MissingManagedConfiguration,
+    #[error("System source acquisition requires an explicit [build.system] builder configuration")]
+    MissingSystemConfiguration,
     #[error("managed worker refused: {0}")]
     ManagedWorker(&'static str),
     #[error("source {0} is absent in offline mode")]

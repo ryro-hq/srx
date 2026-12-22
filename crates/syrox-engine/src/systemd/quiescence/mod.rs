@@ -325,10 +325,10 @@ impl PinnedUnitCgroup {
         Ok(current.metadata().identity() == self.marker.identity())
     }
 }
-fn relative_group(text: &str) -> Result<PathBuf> {
+pub(crate) fn relative_group(text: &str) -> Result<PathBuf> {
     if text.len() > 4096
         || !text.starts_with('/')
-        || text.contains('\0')
+        || text.bytes().any(|byte| byte.is_ascii_control())
         || text[1..]
             .split('/')
             .any(|part| part.is_empty() || matches!(part, "." | ".."))

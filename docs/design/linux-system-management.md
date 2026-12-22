@@ -544,8 +544,11 @@ Create a system build profile with an explicit budget for:
 - Output.
 - Duration.
 
-The builder administrator will define the admitted limits. An incompatible
-budget should fail before the build starts.
+The builder administrator defines the ceilings. The locked source declaration
+supplies a separate transport budget; a request exceeding either the operator's
+per-source ceiling or the declared scratch budget fails before source
+acquisition. See [System builder policy](../system-builders.md) for admission
+and the remaining executor integration.
 
 The existing profiles will keep their limits. The change must not make the
 execution of ordinary recipes unbounded.

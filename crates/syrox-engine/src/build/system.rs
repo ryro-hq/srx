@@ -9,12 +9,12 @@
 use super::{
     BuildError, BuildProfile, BuildSpecification,
     managed::{preparation, source::Source},
-    records::{Action, BuildDescription, InputIdentity},
+    records::{Action, InputIdentity},
 };
 use crate::{
     cancellation::Cancellation,
     config::SystemBuildConfiguration,
-    plan::{Plan, PlanPackageId, PlanPackageSelection, PlanService, PlanSystem},
+    plan::{Plan, PlanPackageId, PlanPackageSelection, PlanService, PlanSourceRequest, PlanSystem},
     result::MaterializedArtifact,
     store::{ContentDigest, ObjectLease, Store},
     system::budget::AdmittedBudget,
@@ -107,6 +107,86 @@ impl SystemBuildInputs {
     }
 }
 
+/// Policy admission of the selected System's workspace budget and Managed
+/// component source requests. This is not permission to fetch or execute them.
+#[derive(Debug)]
+pub struct SystemBuildAdmission<'a> {
+    budget: AdmittedBudget,
+    sources: BTreeMap<&'a PlanPackageId, &'a PlanSourceRequest>,
+}
+
+impl<'a> SystemBuildAdmission<'a> {
+    pub const fn budget(&self) -> &AdmittedBudget {
+        &self.budget
+    }
+
+    pub fn sources(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&'a PlanPackageId, &'a PlanSourceRequest)> + '_ {
+        self.sources
+            .iter()
+            .map(|(&package, &source)| (package, source))
+    }
+}
+
+/// Refuse over-budget requests for the entire selected closure before opening
+/// the Store or starting acquisition. `HostBootstrap` and imported results are
+/// outside System execution; their own admission contracts are unchanged.
+pub fn admit_system_build<'a>(
+    plan: &'a Plan,
+    system: &str,
+    configuration: &SystemBuildConfiguration,
+) -> Result<SystemBuildAdmission<'a>, BuildError> {
+    let system = plan
+        .systems()
+        .find(|s| s.name == system)
+        .ok_or(BuildError::UnsupportedInputs)?;
+    let budget = configuration.admit(system.budget)?;
+    let maximum = configuration
+        .maximum_source_bytes()
+        .min(budget.request().scratch_bytes);
+    let builds = plan
+        .builds()
+        .map(|build| (build.package(), build))
+        .collect::<BTreeMap<_, _>>();
+    let acquisitions = plan
+        .acquisitions()
+        .map(|acquisition| (acquisition.package(), acquisition))
+        .collect::<BTreeMap<_, _>>();
+    let mut sources = BTreeMap::new();
+    for package in system_packages(plan, system, &builds) {
+        if !builds
+            .get(package)
+            .is_some_and(|build| build.program().profile == BuildProfile::Managed)
+        {
+            continue;
+        }
+        let source = acquisitions
+            .get(package)
+            .filter(|acquisition| acquisition.sources().len() == 1)
+            .and_then(|acquisition| acquisition.sources().next())
+            .ok_or(BuildError::UnsupportedInputs)?;
+        let requested = source.maximum_bytes();
+        if requested == 0 {
+            return Err(BuildError::InvalidSystemSourceLimit(
+                package.clone(),
+            ));
+        }
+        if requested > maximum {
+            return Err(BuildError::SystemSourceBudget {
+                package: package.clone(),
+                requested,
+                maximum,
+            });
+        }
+        sources.insert(package, source);
+    }
+    Ok(SystemBuildAdmission {
+        budget,
+        sources,
+    })
+}
+
 /// Prepare one component belonging to the selected System's declared closure.
 /// The System's admitted budget replaces ordinary recipe profile ceilings and
 /// attempt timeout for this distinct execution context. The recipe program,
@@ -122,14 +202,11 @@ pub fn prepare_system_build_inputs(
     cancellation: &Cancellation,
 ) -> Result<SystemBuildInputs, BuildError> {
     cancellation.check()?;
-    let system = plan
-        .systems()
-        .find(|s| s.name == system)
+    let admission = admit_system_build(plan, system, configuration)?;
+    let source_request = admission
+        .sources
+        .get(&request.package)
         .ok_or(BuildError::UnsupportedInputs)?;
-    let budget = configuration.admit(system.budget)?;
-    if !belongs_to_system(plan, system, &request.package) {
-        return Err(BuildError::UnsupportedInputs);
-    }
     request.program.validate()?;
     if request.program.profile != BuildProfile::Managed
         || worker.is_empty()
@@ -150,24 +227,17 @@ pub fn prepare_system_build_inputs(
     {
         return Err(BuildError::UnsupportedInputs);
     }
-    let description = BuildDescription::from_plan(plan, &request.package)?;
-    let source_limit = plan
-        .acquisitions()
-        .find(|a| a.package() == &request.package)
-        .and_then(|a| a.sources().next())
-        .ok_or(BuildError::UnsupportedInputs)?
-        .maximum_bytes()
-        .min(crate::store::MAX_STORE_BLOB_BYTES)
-        .min(budget.request().scratch_bytes);
+    let source_limit = source_request.maximum_bytes();
+    let source_digest = source_request.digest();
     let mut template = Action::new(
         request,
-        description.source,
+        source_digest,
         None,
         ContentDigest::sha256(worker),
     );
     let operation = store.operation()?;
     let reader = operation
-        .open_verified_checked(description.source, source_limit, || {
+        .open_verified_checked(source_digest, source_limit, || {
             cancellation
                 .check()
                 .map_err(|_| crate::cancellation::cancellation_io())
@@ -180,12 +250,7 @@ pub fn prepare_system_build_inputs(
             }
         })?
         .ok_or(BuildError::MissingSource)?;
-    let source = Source::capture(
-        &reader,
-        description.source,
-        source_limit,
-        cancellation,
-    )?;
+    let source = Source::capture(&reader, source_digest, source_limit, cancellation)?;
     let inputs = preparation::prepare_inputs_with_policy(
         plan,
         request,
@@ -195,8 +260,8 @@ pub fn prepare_system_build_inputs(
         cancellation,
         preparation::InputPolicy::System,
     )?;
-    let action = SystemBuildAction::new(template, source_limit, budget)?;
-    let interest = operation.retain_objects(&[description.source], &[])?;
+    let action = SystemBuildAction::new(template, source_limit, admission.budget)?;
+    let interest = operation.retain_objects(&[source_digest], &[])?;
     drop((reader, operation));
     let prepared = SystemBuildInputs {
         action,
@@ -210,7 +275,11 @@ pub fn prepare_system_build_inputs(
     Ok(prepared)
 }
 
-fn belongs_to_system(plan: &Plan, system: &PlanSystem, package: &PlanPackageId) -> bool {
+fn system_packages<'a>(
+    plan: &'a Plan,
+    system: &'a PlanSystem,
+    builds: &BTreeMap<&PlanPackageId, &'a crate::plan::PlanBuild>,
+) -> BTreeSet<&'a PlanPackageId> {
     let mut pending = vec![
         &system.kernel.image.output.package,
         &system.kernel.configuration.output.package,
@@ -244,17 +313,10 @@ fn belongs_to_system(plan: &Plan, system: &PlanSystem, package: &PlanPackageId) 
         .packages()
         .map(|p| (p.id(), p))
         .collect::<BTreeMap<_, _>>();
-    let builds = plan
-        .builds()
-        .map(|b| (b.package(), b))
-        .collect::<BTreeMap<_, _>>();
     let mut visited = BTreeSet::new();
     while let Some(next) = pending.pop() {
         if !visited.insert(next) {
             continue;
-        }
-        if next == package {
-            return true;
         }
         if let Some(p) = packages.get(next) {
             pending.extend(p.dependencies());
@@ -263,7 +325,7 @@ fn belongs_to_system(plan: &Plan, system: &PlanSystem, package: &PlanPackageId) 
             pending.extend(b.inputs().iter().map(|i| &i.package));
         }
     }
-    false
+    visited
 }
 
 #[cfg(test)]

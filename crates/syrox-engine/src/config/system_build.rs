@@ -4,7 +4,10 @@ use super::{
     ConfigurationError, ManagedBuildConfiguration, absolute_path, empty, invalid, required_string,
     table,
 };
-use crate::system::budget::{AdmittedBudget, BudgetError, BuildBudget, BuilderLimits};
+use crate::{
+    store::MAX_STORE_BLOB_BYTES,
+    system::budget::{AdmittedBudget, BudgetError, BuildBudget, BuilderLimits},
+};
 use std::path::{Path, PathBuf};
 
 /// Explicit System policy selected outside the project. The helper independently
@@ -15,6 +18,7 @@ pub struct SystemBuildConfiguration {
     worker: ManagedBuildConfiguration,
     helper_socket: PathBuf,
     limits: BuilderLimits,
+    maximum_source_bytes: u64,
 }
 
 impl SystemBuildConfiguration {
@@ -26,6 +30,10 @@ impl SystemBuildConfiguration {
     }
     pub const fn limits(&self) -> &BuilderLimits {
         &self.limits
+    }
+    /// Per-source transport ceiling, separate from the helper's workspace policy.
+    pub const fn maximum_source_bytes(&self) -> u64 {
+        self.maximum_source_bytes
     }
 
     /// Pure policy admission; executors still owe capacity, resource/namespace
@@ -64,6 +72,17 @@ impl SystemBuildConfiguration {
             output_bytes: integer(&mut maximum, "output-bytes")?,
             duration_seconds: u32_value(&mut maximum, "duration-seconds")?,
         };
+        let maximum_source_bytes = if maximum.contains_key("source-bytes") {
+            let value = integer(&mut maximum, "source-bytes")?;
+            if value > MAX_STORE_BLOB_BYTES {
+                return Err(invalid(
+                    "build.system.maximum.source-bytes exceeds the 1 GiB Store blob limit",
+                ));
+            }
+            value
+        } else {
+            MAX_STORE_BLOB_BYTES
+        };
         empty(&maximum)?;
         let limits = BuilderLimits::new(request)
             .map_err(|error| invalid(&format!("build.system.maximum: {error}")))?;
@@ -79,6 +98,7 @@ impl SystemBuildConfiguration {
             worker,
             helper_socket,
             limits,
+            maximum_source_bytes,
         })
     }
 }

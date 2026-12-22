@@ -102,6 +102,47 @@ fn all_resource_dimensions_must_be_positive_integral_explicit_and_known() {
 }
 
 #[test]
+fn source_ceiling_defaults_to_store_limit_and_only_accepts_bounded_integers() {
+    let text = configuration();
+    let default = parse(&text).unwrap();
+    assert_eq!(
+        default
+            .system_build()
+            .unwrap()
+            .maximum_source_bytes(),
+        MAX_STORE_BLOB_BYTES
+    );
+    for value in [
+        1,
+        256 * 1024 * 1024,
+        MAX_STORE_BLOB_BYTES,
+    ] {
+        let user = parse(&format!("{text}source-bytes={value}\n")).unwrap();
+        assert_eq!(
+            user.system_build()
+                .unwrap()
+                .maximum_source_bytes(),
+            value
+        );
+    }
+    for value in [
+        "0",
+        "-1",
+        "1073741825",
+        "'1024'",
+        "1.5",
+        "true",
+    ] {
+        let error = parse(&format!("{text}source-bytes={value}\n")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("build.system.maximum.source-bytes")
+        );
+    }
+}
+
+#[test]
 fn endpoint_and_worker_policy_require_complete_canonical_operational_inputs() {
     for name in [
         "worker",

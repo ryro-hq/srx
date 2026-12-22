@@ -1,8 +1,11 @@
-use super::{BuildProgress, RealizeContext, RealizeError, RealizeOptions, ResolvedBuild, outputs};
+use super::{
+    BuildProgress, RealizeContext, RealizeError, RealizeOptions, ResolvedBuild, outputs,
+    source::SourceAcquisition,
+};
 use crate::{
     build::BuildInput, build::BuildResult, cancellation::Cancellation,
     config::ManagedBuildConfiguration, config::UserConfiguration, store::ContentDigest,
-    store::ObjectLease, store::RootName, store::Store,
+    store::ObjectLease, store::Store,
 };
 use sha2::{Digest as _, Sha256};
 use std::fs::OpenOptions;
@@ -145,7 +148,7 @@ fn ensure_source(
     store: &Store,
     offline: bool,
     cancellation: &Cancellation,
-    mut progress: impl FnMut(BuildProgress),
+    progress: impl FnMut(BuildProgress),
 ) -> Result<ObjectLease, RealizeError> {
     let source = resolved
         .prepared
@@ -157,61 +160,21 @@ fn ensure_source(
     let limit = source
         .maximum_bytes()
         .min(resolved.build.program().maximum_source_bytes());
-    {
-        let lease = store.operation()?;
-        if super::source_cached(&lease, source.digest(), limit, cancellation)? {
-            let interest = lease.retain_objects(&[source.digest()], &[])?;
-            progress(BuildProgress::SourceCacheHit);
-            return Ok(interest);
-        }
+    SourceAcquisition {
+        prepared: &resolved.prepared,
+        user,
+        store,
+        offline,
     }
-    if offline && source.url().starts_with("https://") {
-        return Err(RealizeError::OfflineMissing(source.digest()));
-    }
-    if !source.url().starts_with("https://") && !source.url().starts_with("project:") {
-        return Err(RealizeError::UnsupportedSource);
-    }
-    if source.url().starts_with("https://") && !user.permits_https(source.url()) {
-        return Err(RealizeError::SourceDenied(
-            source.url().to_owned(),
-        ));
-    }
-    progress(BuildProgress::AcquiringSource);
-    cancellation.check()?;
-    let root = RootName::new(format!("source_{}", source.digest())).expect("bounded digest root");
-    if let Some(relative) = source.url().strip_prefix("project:") {
-        let origin = source
-            .owner()
-            .and_then(|owner| resolved.prepared.project_root(owner))
-            .ok_or(RealizeError::UnsupportedSource)?;
-        super::acquire_build_local(
-            store,
-            origin,
-            relative,
-            source.digest(),
-            limit,
-            &root,
-            cancellation,
-        )?;
-    } else {
-        super::acquire_build_https(
-            store,
-            source.url(),
-            source.digest(),
-            limit,
-            &root,
-            user.https_redirect_origins(),
-            cancellation,
-        )?;
-    }
-    let lease = store.operation()?;
-    Ok(lease.retain_objects(&[source.digest()], &[])?)
+    .ensure(source, limit, cancellation, progress)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{project::AuthenticatedStandardLibrary, project::CheckConfiguration};
+    use crate::{
+        project::AuthenticatedStandardLibrary, project::CheckConfiguration, store::RootName,
+    };
     use std::fs;
     use std::os::unix::fs::symlink;
 

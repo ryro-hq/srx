@@ -7,8 +7,9 @@ use std::{
     process::ExitCode,
 };
 use syrox_engine::{
+    build::system::admit_system_build,
     cancellation::Cancellation,
-    plan::{PlanKernel, PlanSysctl},
+    plan::{Plan, PlanKernel, PlanSysctl},
     project::{
         CheckConfiguration, plan_project_consumer_with,
         reference::{ProjectReference, parse_project_reference},
@@ -23,7 +24,7 @@ pub(crate) struct Arguments {
     reference: String,
     #[arg(long)]
     json: bool,
-    /// Also admit the System budget against this explicit local build.system policy.
+    /// Also admit the System budget and Managed sources against this local build.system policy.
     #[arg(long, value_name = "PATH")]
     builder_config: Option<PathBuf>,
 }
@@ -76,7 +77,7 @@ pub(super) fn run(
     };
     let builder = arguments.builder_config.as_deref().map(|path| {
         let system = system.ok_or("--builder-config requires a System output; HostConfiguration has no full-system build budget")?;
-        builder_admission(path, system.budget)
+        builder_admission(path, &plan, &system.name)
     }).transpose()?;
     if builder.is_some() {
         pending[0] = "builder capacity, enforcement and artifacts";
@@ -122,9 +123,9 @@ pub(super) fn run(
         "ownership_established": false, "observation_is_atomic": false,
     });
     let mut canonical = if let Some(builder) = builder {
-        report["version"] = serde_json::json!(2);
+        report["version"] = serde_json::json!(3);
         report["builder_admission"] = builder;
-        b"srx-system-observation-plan-v2\n".to_vec()
+        b"srx-system-observation-plan-v3\n".to_vec()
     } else {
         b"srx-system-observation-plan-v1\n".to_vec()
     };
@@ -166,19 +167,14 @@ pub(super) fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-fn builder_admission(
-    path: &Path,
-    request: syrox_engine::system::budget::BuildBudget,
-) -> Result<serde_json::Value, String> {
-    use std::fmt::Write as _;
+fn builder_admission(path: &Path, plan: &Plan, system: &str) -> Result<serde_json::Value, String> {
     use syrox_engine::{config::UserConfiguration, systemd::SystemdScope};
     let configuration = UserConfiguration::load(Some(path)).map_err(|e| e.to_string())?;
     let builder = configuration
         .system_build()
         .ok_or("builder configuration must explicitly set build.system and all maximum limits")?;
-    let admitted = builder
-        .admit(request)
-        .map_err(|e| e.to_string())?;
+    let admission = admit_system_build(plan, system, builder).map_err(|error| error.to_string())?;
+    let admitted = admission.budget();
     let worker = builder.worker();
     let scope = match worker.scope() {
         SystemdScope::System => serde_json::json!({"kind": "system"}),
@@ -186,13 +182,14 @@ fn builder_admission(
             bus_socket,
         } => serde_json::json!({"kind": "user", "user_bus": bus_socket}),
     };
-    let mut fingerprint = String::with_capacity(64);
-    for byte in admitted.policy_fingerprint() {
-        write!(fingerprint, "{byte:02x}").expect("String write");
-    }
+    let fingerprint = syrox_encoding::hex(admitted.policy_fingerprint());
+    let sources: Vec<_> = admission.sources().map(|(package, source)| {
+        serde_json::json!({"package": package.as_str(), "maximum_bytes": source.maximum_bytes()})
+    }).collect();
     Ok(serde_json::json!({
         "policy_scope": "explicit_local_builder_configuration", "policy_admitted": true,
         "request": admitted.request(), "maximum": builder.limits().maximum(), "policy_sha256": fingerprint,
+        "maximum_source_bytes": builder.maximum_source_bytes(), "managed_sources": sources,
         "worker": worker.worker(), "worker_sha256": worker.worker_digest().to_string(),
         "scope": scope, "socket_parent": worker.socket_parent(), "helper_socket": builder.helper_socket(),
         "worker_verified": false, "manager_verified": false, "helper_authority_verified": false,

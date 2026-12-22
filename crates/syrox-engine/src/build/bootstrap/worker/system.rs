@@ -38,6 +38,7 @@ pub(crate) unsafe fn run(
     cancellation.check()?;
     let layout = action.workspace_layout()?;
     crate::execution::native::build_policy::validate_system_environment(&layout, observation)?;
+    action.service_limits()?.verify_worker_rlimits()?;
     same_bytes("/build-action", &action.encode())?;
     same_bytes("/build-program", &action.program().encode())?;
     if hash_file("/proc/self/exe", 128 * 1024 * 1024, cancellation)? != action.worker_digest()

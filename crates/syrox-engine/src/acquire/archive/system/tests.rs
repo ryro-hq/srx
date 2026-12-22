@@ -382,6 +382,48 @@ fn byte_and_entry_bounds_refuse_without_overwriting_existing_files() {
     assert_eq!(fs::read_dir(empty.path()).unwrap().count(), 0);
 }
 
+#[test]
+fn system_scratch_budget_bounds_combined_archive_members_before_the_next_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("source.gz");
+    let selected = limits(
+        BuildBudget {
+            scratch_bytes: 64 * 1024 * 1024,
+            ..request()
+        },
+        ArchiveFormat::GzipTar,
+    );
+    let half = selected.limits().expanded_bytes / 2;
+    let mut source = flate2::write::GzEncoder::new(
+        File::create(&path).unwrap(),
+        flate2::Compression::fast(),
+    );
+    header(&mut source, "first", half, b'0', "").unwrap();
+    io::copy(&mut io::repeat(0).take(half), &mut source).unwrap();
+    // Both files fit individually. The second header alone must suffice
+    // to reject the combined length before opening or reading its payload.
+    header(&mut source, "second", half + 1, b'0', "").unwrap();
+    source.finish().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let root = File::open(destination.path()).unwrap();
+    assert!(matches!(
+        extract_system_archive(
+            File::open(path).unwrap(),
+            &selected,
+            root.as_fd(),
+            &Cancellation::default(),
+        ),
+        Err(ArchiveError::Limit)
+    ));
+    assert_eq!(
+        fs::metadata(destination.path().join("first"))
+            .unwrap()
+            .len(),
+        half
+    );
+    assert!(!destination.path().join("second").exists());
+}
+
 fn available_bytes(path: &Path) -> u64 {
     use std::os::fd::AsRawFd as _;
     let directory = File::open(path).unwrap();

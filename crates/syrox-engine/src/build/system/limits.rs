@@ -1,4 +1,4 @@
-//! Map an authenticated System action to finite manager limits and observe them.
+//! Map a System action to finite manager limits and verify kernel readback.
 //!
 //! This adapter neither starts a unit nor authenticates its executable. Disk and
 //! inode enforcement, worker handoff, settlement and receipts remain separate.
@@ -13,6 +13,8 @@ use crate::{
     },
 };
 use std::time::{Duration, Instant};
+
+mod kernel;
 
 /// Requested process/cgroup properties bound to one System action. Construction
 /// and application are pure; neither establishes actual resource enforcement.
@@ -139,6 +141,41 @@ impl SystemBuildServiceLimits {
             status: observed.status,
         })
     }
+
+    /// Verify the live service process and the kernel's cgroup/rlimit values
+    /// between two complete manager observations. This is a resource check,
+    /// not worker-image authentication, settlement or authority to start work.
+    pub fn observe_enforced_unit(
+        &self,
+        service: &SystemdService,
+        manager: &mut SystemdManager,
+        cancellation: &Cancellation,
+        deadline: Instant,
+    ) -> Result<SystemBuildUnitObservation, BuildError> {
+        let before = self.observe_unit(service, manager, cancellation, deadline)?;
+        let pins = kernel::ServiceProcess::pin(before.status(), cancellation, deadline)?;
+        let first = pins.read(self, cancellation, deadline)?;
+        let after = self.observe_unit(service, manager, cancellation, deadline)?;
+        if !same_invocation(&before, &after) || pins.read(self, cancellation, deadline)? != first {
+            return Err(BuildError::InputChanged);
+        }
+        Ok(after)
+    }
+
+    /// Check inherited limits before the payload is allowed to interpret IR.
+    pub(in crate::build) fn verify_worker_rlimits(&self) -> Result<(), BuildError> {
+        kernel::verify_rlimits(0, self.process)
+    }
+}
+
+fn same_invocation(first: &SystemBuildUnitObservation, last: &SystemBuildUnitObservation) -> bool {
+    first.action == last.action
+        && first.manager == last.manager
+        && first.contract == last.contract
+        && first.status.unit == last.status.unit
+        && first.status.invocation == last.status.invocation
+        && first.status.main_pid == last.status.main_pid
+        && first.status.control_group == last.status.control_group
 }
 
 impl SystemBuildUnitObservation {

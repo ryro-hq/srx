@@ -47,6 +47,18 @@ System recipe remain unqualified by this probe. Its initial sandbox socket
 refusal and a passing pre-lint-change run are preserved separately from the
 final frozen run in `.syrox/work-logs/system-service-limits-native-v3.log`.
 
+Repeat the live manager/kernel readback on an existing Linux user bus with:
+
+```sh
+cargo xtask ci system-limits --user-bus "/run/user/$(id -u)/bus" --output target/test-evidence/system-limits
+```
+
+Use a new evidence directory each time. The probe also launches a second
+diagnostic unit whose child lowers its descriptor limit. The manager contract
+must still match while the independent kernel readback refuses the drift.
+The CI job preserves both reports as `system-worker-limits`. Neither the
+native command nor the CI probe builds GCC, Linux or systemd.
+
 The scratch-binding suite subsequently passed 21 local cases, with its one
 disposable-VM case ignored locally. Capacity, identifier, cancellation and
 deadline refusals, plus changed-source refusal, precede helper contact. The

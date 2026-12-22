@@ -293,6 +293,28 @@ jobs:
           path: target/candidates/${{ matrix.target }}/**
           if-no-files-found: error
 
+  system-limits:
+    name: System worker limits (live probe)
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: system-limits
+          save-cache: 'false'
+      - run: cargo xtask ci system-limits --github-hosted --output target/test-evidence/system-limits
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: system-worker-limits
+          path: target/test-evidence/system-limits/
+          if-no-files-found: warn
+
   vm-environment:
     needs: changes
     if: needs.changes.outputs.heavy == 'true'
@@ -476,7 +498,7 @@ jobs:
 
   verify:
     if: always()
-    needs: [changes, quality, clippy, portable-tests, editor-compatibility, build, vm-environment, kernel, security, workflow-policy, fuzz]
+    needs: [changes, quality, clippy, portable-tests, editor-compatibility, build, system-limits, vm-environment, kernel, security, workflow-policy, fuzz]
     runs-on: ubuntu-24.04
     steps:
       - name: Require all checks, including SAST and VM qualification
@@ -486,7 +508,7 @@ jobs:
         run: |
           jq --exit-status --arg heavy "$HEAVY" '
             to_entries | all(
-              if (.key == "build" or .key == "vm-environment" or .key == "kernel" or .key == "editor-compatibility") and $heavy == "false"
+              if (.key == "build" or .key == "system-limits" or .key == "vm-environment" or .key == "kernel" or .key == "editor-compatibility") and $heavy == "false"
               then .value.result == "skipped"
               else .value.result == "success" end
             )' <<< "$NEEDS"

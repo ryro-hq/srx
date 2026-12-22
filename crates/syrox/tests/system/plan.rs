@@ -1,6 +1,8 @@
 //! Real CLI planning with locked declarations and read-only Linux observations.
 
 use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -157,6 +159,18 @@ fn builder_configuration(directory: &Path) -> String {
     )
 }
 
+fn write_builder_configuration(path: &Path, policy: &str) {
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap()
+        .write_all(policy.as_bytes())
+        .unwrap();
+}
+
 #[test]
 fn system_budget_admission_is_explicit_read_only_and_uses_a_separate_report_version() {
     use sha2::{Digest as _, Sha256};
@@ -167,7 +181,7 @@ fn system_budget_admission_is_explicit_read_only_and_uses_a_separate_report_vers
     let policy_directory = tempfile::tempdir().unwrap();
     let config = policy_directory.path().join("builder.toml");
     let policy = builder_configuration(policy_directory.path());
-    fs::write(&config, &policy).unwrap();
+    write_builder_configuration(&config, &policy);
     // A regular file at the endpoint is deliberately unsuitable for a helper.
     // Policy admission must not connect to it or claim it has been authenticated.
     fs::write(
@@ -189,7 +203,7 @@ fn system_budget_admission_is_explicit_read_only_and_uses_a_separate_report_vers
     success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let plan = &report["plan"];
-    assert_eq!(plan["version"], 2);
+    assert_eq!(plan["version"], 3);
     assert_eq!(plan["can_apply"], false);
     let admitted = &plan["builder_admission"];
     assert_eq!(admitted["policy_admitted"], true);
@@ -204,6 +218,8 @@ fn system_budget_admission_is_explicit_read_only_and_uses_a_separate_report_vers
         8_589_934_592_u64
     );
     assert_eq!(admitted["scope"]["kind"], "user");
+    assert_eq!(admitted["maximum_source_bytes"], 1_073_741_824);
+    assert_eq!(admitted["managed_sources"], serde_json::json!([]));
     for field in [
         "worker_verified",
         "manager_verified",
@@ -214,7 +230,7 @@ fn system_budget_admission_is_explicit_read_only_and_uses_a_separate_report_vers
         assert_eq!(admitted[field], false);
     }
     let mut hash = Sha256::new();
-    hash.update(b"srx-system-observation-plan-v2\n");
+    hash.update(b"srx-system-observation-plan-v3\n");
     hash.update(serde_json::to_vec(plan).unwrap());
     assert_eq!(
         report["observation_sha256"],
@@ -272,7 +288,7 @@ fn builder_admission_rejects_each_excess_before_machine_inspection_or_store_effe
         ),
         ("duration-seconds=14400", "duration-seconds=7199"),
     ] {
-        fs::write(&config, policy.replace(maximum, denied)).unwrap();
+        write_builder_configuration(&config, &policy.replace(maximum, denied));
         let output = command(directory.path())
             .args([
                 "system",
@@ -295,7 +311,7 @@ fn builder_admission_rejects_each_excess_before_machine_inspection_or_store_effe
             1
         );
     }
-    fs::write(&config, "[build]\nhost-toolchain='/usr'\n").unwrap();
+    write_builder_configuration(&config, "[build]\nhost-toolchain='/usr'\n");
     let output = command(directory.path())
         .args([
             "system",
@@ -309,6 +325,104 @@ fn builder_admission_rejects_each_excess_before_machine_inspection_or_store_effe
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("explicitly set build.system"));
     preserved(directory.path(), source, &locked);
+}
+
+#[test]
+fn system_plan_reports_kernel_sized_source_requests_and_rejects_excess_without_acquiring() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_, system) = include_str!("plan-system.srx")
+        .split_once("let selected =")
+        .unwrap();
+    let source = format!(
+        r#"fn component() -> std::Recipe {{ std::Recipe {{
+            package = std::Package {{ id = "kernel-fixture"; dependencies = []; }};
+            acquisition = std::Option::Some(std::Acquisition {{ sources = [std::SourceRequest {{
+                url = "https://example.invalid/linux.tar.xz";
+                sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+                maximum_bytes = 167772160;
+            }}]; }});
+            build = std::Option::Some(std::Build {{ profile = std::BuildProfile::Managed;
+                source_directory = "linux"; timeout_seconds = 60; source_format = std::BuildSourceFormat::Xz;
+                steps = [std::BuildStep::Extract(std::BuildPath::Work("source"))];
+            }});
+        }} }}
+        let selected ={system}"#,
+    );
+    let locked = lock(directory.path(), &source);
+    let policy_directory = tempfile::tempdir().unwrap();
+    let config = policy_directory.path().join("builder.toml");
+    let policy = builder_configuration(policy_directory.path());
+    let run = || {
+        command(directory.path())
+            .args([
+                "system",
+                "plan",
+                ".#system",
+                "--json",
+                "--builder-config",
+            ])
+            .arg(&config)
+            .output()
+            .unwrap()
+    };
+    write_builder_configuration(
+        &config,
+        &format!("{policy}source-bytes=167772160\n"),
+    );
+    let output = run();
+    success(&output);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["plan"]["builder_admission"]["managed_sources"],
+        serde_json::json!([{"package": "kernel-fixture", "maximum_bytes": 167_772_160}])
+    );
+    assert_eq!(
+        report["plan"]["builder_admission"]["maximum_source_bytes"],
+        167_772_160
+    );
+    preserved(directory.path(), &source, &locked);
+
+    write_builder_configuration(
+        &config,
+        &format!("{policy}source-bytes=167772159\n"),
+    );
+    let denied = run();
+    assert!(!denied.status.success());
+    assert!(denied.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains(
+        "System component kernel-fixture requests 167772160 source bytes, above its System source limit of 167772159 bytes"
+    ));
+    preserved(directory.path(), &source, &locked);
+
+    let small_scratch = source.replace(
+        "scratch_bytes = 1073741824",
+        "scratch_bytes = 134217728",
+    );
+    let locked = lock(directory.path(), &small_scratch);
+    write_builder_configuration(&config, &policy);
+    let denied = run();
+    assert!(!denied.status.success());
+    assert!(denied.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("System source limit of 134217728 bytes")
+    );
+    preserved(directory.path(), &small_scratch, &locked);
+
+    let zero = source.replace("maximum_bytes = 167772160", "maximum_bytes = 0");
+    let locked = lock(directory.path(), &zero);
+    let denied = run();
+    assert!(!denied.status.success());
+    assert!(denied.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("must declare a positive source limit")
+    );
+    preserved(directory.path(), &zero, &locked);
+    assert_eq!(
+        fs::read_dir(policy_directory.path())
+            .unwrap()
+            .count(),
+        1
+    );
 }
 
 #[test]

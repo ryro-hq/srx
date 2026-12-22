@@ -170,7 +170,10 @@ fn configuration_at(pin: ContentDigest, endpoint: &str) -> SystemBuildConfigurat
 }
 
 fn fixture(size: u64) -> Fixture {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let mut hash = Sha256::new();
     let buffer = vec![0x5a; 64 * 1024];
     let mut remaining = size;
@@ -340,6 +343,49 @@ fn system_source_exceeds_common_standard_limit_without_raising_the_ordinary_limi
 }
 
 #[test]
+fn source_admission_refuses_the_declared_maximum_even_for_a_smaller_cached_source() {
+    let fixture = fixture(12);
+    let legacy_action = fixture.prepare().unwrap().action().encode();
+    let policy = |maximum| {
+        let text = format!(
+            "[build.system]\nworker='/explicit/system-worker'\nworker-sha256='{}'\nscope='system'\nsocket-parent='/explicit/sockets'\nhelper-socket='/run/syrox/system-helper.sock'\n[build.system.maximum]\nmemory-bytes=1073741824\ncpu-percent=100\nprocesses=256\ndescriptors=1024\nscratch-bytes=1073741824\nfiles=100000\noutput-bytes=268435456\nduration-seconds=7200\nsource-bytes={maximum}\n",
+            ContentDigest::sha256(&fixture.worker)
+        );
+        UserConfiguration::parse(&text, "/explicit/store".into()).unwrap()
+    };
+    let requested = 64 * 1024 * 1024;
+    let denied = policy(requested - 1);
+    let error = prepare_system_build_inputs(
+        &fixture.plan,
+        "system",
+        &fixture.request,
+        &fixture.store,
+        denied.system_build().unwrap(),
+        b"invalid worker must not mask the earlier ceiling denial",
+        &Cancellation::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        BuildError::SystemSourceBudget { package, requested: size, maximum }
+            if package == fixture.request.package && size == requested && maximum == requested - 1
+    ));
+    let equal = policy(requested);
+    let prepared = prepare_system_build_inputs(
+        &fixture.plan,
+        "system",
+        &fixture.request,
+        &fixture.store,
+        equal.system_build().unwrap(),
+        &fixture.worker,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    assert_eq!(prepared.action().encode(), legacy_action);
+    assert_eq!(fixture.operations(), 0);
+}
+
+#[test]
 fn source_custody_allows_gc_and_outlives_only_the_preparation_owner() {
     let fixture = fixture(12);
     let prepared = fixture.prepare().unwrap();
@@ -396,11 +442,12 @@ fn scope_request_worker_and_policy_mismatches_never_create_an_operation() {
         .find(|b| b.package().as_str() == "outside")
         .unwrap()
         .request();
-    assert!(!belongs_to_system(
-        &fixture.plan,
-        fixture.plan.systems().next().unwrap(),
-        &outside.package
-    ));
+    assert!(
+        !admit_system_build(&fixture.plan, "system", &fixture.configuration)
+            .unwrap()
+            .sources()
+            .any(|(package, _)| package == &outside.package)
+    );
     assert!(
         prepare_system_build_inputs(
             &fixture.plan,
@@ -526,11 +573,13 @@ fn service_local_packages_and_transitive_build_inputs_belong_to_the_system() {
             .find(|b| b.package().as_str() == "outside")
             .unwrap()
             .request();
-        assert!(belongs_to_system(
-            &fixture.plan,
-            fixture.plan.systems().next().unwrap(),
-            &outside.package
-        ));
+        let admission =
+            admit_system_build(&fixture.plan, "system", &fixture.configuration).unwrap();
+        assert!(
+            admission
+                .sources()
+                .any(|(package, _)| package == &outside.package)
+        );
         prepare_system_build_inputs(
             &fixture.plan,
             "system",

@@ -5,15 +5,18 @@
 //! The metadata-only action does not claim authentication of a System worker.
 
 use serde_json::{Value, json};
-use std::fmt::Write as _;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write as _},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use syrox_encoding::{formats, hex};
 use syrox_engine::{
-    build::system::SystemBuildAction,
+    build::{
+        BuildError, BuildPath, BuildProfile, BuildProgram, BuildResources, BuildSourceFormat,
+        BuildStep, system::SystemBuildAction,
+    },
     cancellation::Cancellation,
     store::ContentDigest,
     system::budget::{BuildBudget, BuilderCapacity, BuilderLimits},
@@ -38,18 +41,29 @@ fn budget() -> BuildBudget {
 fn action(executable: &Path) -> Result<SystemBuildAction> {
     let request = budget();
     let admitted = BuilderLimits::new(request)?.admit(request)?;
-    let mut policy = String::with_capacity(64);
-    for byte in admitted.policy_fingerprint() {
-        write!(policy, "{byte:02x}")?;
-    }
+    let program = BuildProgram {
+        profile: BuildProfile::Managed,
+        resources: BuildResources::Standard,
+        source_format: BuildSourceFormat::Raw,
+        outputs: vec!["out".into()],
+        steps: vec![BuildStep::Directory(BuildPath::Work(
+            "build".into(),
+        ))],
+    };
+    let policy = hex(admitted.policy_fingerprint());
     // Struct-ordered canonical metadata; this Directory program is not run.
     let wire = format!(
-        "{{\"profile\":\"syrox-system-managed-x86_64\",\"source\":\"{}\",\"source_limit\":1024,\"worker\":\"{}\",\"directory\":\"source-1\",\"inputs\":[],\"program\":\"5352584255494c440201000201000000030000006f7574010000000201050000006275696c64\",\"budget\":{},\"policy\":\"{policy}\",\"output_protocol\":\"syrox-system-worker-outputs\",\"settlement\":\"subreaper-echild\"}}",
+        "{{\"profile\":\"{}\",\"source\":\"{}\",\"source_limit\":1024,\"worker\":\"{}\",\"directory\":\"source-1\",\"inputs\":[],\"program\":\"{}\",\"budget\":{},\"policy\":\"{policy}\",\"output_protocol\":\"{}\",\"settlement\":\"subreaper-echild\"}}",
+        formats::SYSTEM_MANAGED_PROFILE.tag,
         ContentDigest::sha256(b"metadata-only native service-limits probe"),
         ContentDigest::sha256(&fs::read(executable)?),
+        hex(&program.encode()),
         serde_json::to_string(&request)?,
+        formats::SYSTEM_WORKER_OUTPUTS.tag,
     );
-    let mut bytes = b"syrox-system-build-action\n".to_vec();
+    let mut bytes = formats::SYSTEM_BUILD_ACTION_LINE
+        .as_bytes()
+        .to_vec();
     bytes.extend(wire.bytes());
     Ok(SystemBuildAction::parse(&bytes, &admitted)?)
 }
@@ -105,7 +119,26 @@ fn kernel_values(group: &str) -> Result<Value> {
     }))
 }
 
-fn child(report: &Path) -> Result<()> {
+#[expect(
+    unsafe_code,
+    reason = "test child lowers only its own descriptor limit"
+)]
+fn tighten_nofile() -> io::Result<()> {
+    let limit = libc::rlimit {
+        rlim_cur: 63,
+        rlim_max: 63,
+    };
+    // SAFETY: changes the current diagnostic child only; the pointer is live.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn child(report: &Path, drift: bool) -> Result<()> {
+    if drift {
+        tighten_nofile()?;
+    }
     let membership = fs::read_to_string("/proc/self/cgroup")?;
     let groups = membership
         .lines()
@@ -150,7 +183,7 @@ fn matching_nonroot_identity() -> bool {
     identity.0 != 0 && identity.0 == identity.1 && identity.2 == identity.3
 }
 
-fn run(bus: &Path, directory: &Path) -> Result<()> {
+fn run(bus: &Path, directory: &Path, drift: bool) -> Result<()> {
     if !matching_nonroot_identity() || !directory.is_absolute() || !bus.is_absolute() {
         return Err("probe requires matching non-root identity and absolute paths".into());
     }
@@ -170,7 +203,12 @@ fn run(bus: &Path, directory: &Path) -> Result<()> {
         executable,
     );
     service.arguments = vec![
-        "--child".into(),
+        if drift {
+            "--child-with-drift"
+        } else {
+            "--child"
+        }
+        .into(),
         directory
             .join("child.json")
             .to_str()
@@ -207,12 +245,6 @@ fn run(bus: &Path, directory: &Path) -> Result<()> {
     let result = (|| -> Result<Value> {
         let job = job?;
         let completion = manager.wait_job(&job, Duration::from_secs(5), &cancel)?;
-        let observation = limits.observe_unit(
-            &service,
-            &mut manager,
-            &cancel,
-            Instant::now() + Duration::from_secs(5),
-        )?;
         let deadline = Instant::now() + Duration::from_secs(5);
         let child: Value = loop {
             if let Ok(bytes) = fs::read(directory.join("child.json"))
@@ -224,6 +256,28 @@ fn run(bus: &Path, directory: &Path) -> Result<()> {
                 return Err("child report deadline".into());
             }
             std::thread::sleep(Duration::from_millis(20));
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let observation = if drift {
+            // systemd still reports its requested contract even after the
+            // process changes its own limits. The kernel read must refuse it.
+            let observation = limits.observe_unit(&service, &mut manager, &cancel, deadline)?;
+            match limits.observe_enforced_unit(&service, &mut manager, &cancel, deadline) {
+                Err(BuildError::Execution(message)) if message.contains("RLIMIT_NOFILE") => {}
+                other => {
+                    return Err(
+                        format!("expected kernel RLIMIT_NOFILE refusal, got {other:?}").into(),
+                    );
+                }
+            }
+            observation
+        } else {
+            limits.observe_enforced_unit(&service, &mut manager, &cancel, deadline)?
+        };
+        let nofile = if drift {
+            63
+        } else {
+            64
         };
         let kernel = kernel_values(&observation.status().control_group)?;
         if child["pid"] != observation.status().main_pid
@@ -237,18 +291,19 @@ fn run(bus: &Path, directory: &Path) -> Result<()> {
                     .as_u64()
                     .ok_or("CPU period")?
                     * u64::from(request.cpu_percent)
-            || child["nofile"] != json!([64, 64])
+            || child["nofile"] != json!([nofile, nofile])
             || child["fsize"] != json!([16 * 1024 * 1024, 16 * 1024 * 1024])
             || child["core"] != json!([0, 0])
         {
             return Err("manager/child/kernel readbacks differ".into());
         }
         Ok(json!({
-            "version": 1, "action": action.digest().to_string(), "budget": request,
+            "version": 2, "action": action.digest().to_string(), "budget": request,
             "unit": observation.unit().as_str(), "manager": observation.manager_digest().to_string(),
             "contract": observation.contract_digest().to_string(),
             "invocation": observation.status().invocation, "child": child,
             "start": format!("{completion:?}"),
+            "descriptor_drift_refused": drift,
             "system_recipe_executed": false, "full_budget_enforced": false,
         }))
     })();
@@ -268,15 +323,24 @@ fn run(bus: &Path, directory: &Path) -> Result<()> {
         File::create(directory.join("report.json"))?,
         &report,
     )?;
-    println!("SRX_SYSTEM_SERVICE_LIMITS_OK {}", action.digest());
+    println!(
+        "SRX_SYSTEM_SERVICE_LIMITS_OK drift={drift} {}",
+        action.digest()
+    );
     Ok(())
 }
 
 fn main() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
-        [mode, report] if mode == "--child" => child(Path::new(report)),
-        [bus, directory] => run(Path::new(bus), Path::new(directory)),
+        [mode, report] if mode == "--child" => child(Path::new(report), false),
+        [mode, report] if mode == "--child-with-drift" => child(Path::new(report), true),
+        [bus, directory] => {
+            let bus = Path::new(bus);
+            let directory = Path::new(directory);
+            run(bus, directory, false)?;
+            run(bus, &directory.join("descriptor-drift"), true)
+        }
         _ => Err("usage: system_service_limits ABSOLUTE_USER_BUS NEW_ABSOLUTE_DIRECTORY".into()),
     }
 }

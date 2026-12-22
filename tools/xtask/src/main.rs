@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
+mod ci_system;
 mod formats;
 mod policy;
 mod release;
@@ -216,6 +217,10 @@ fn execute() -> Result {
         ["security", "tools", "--output", directory, "--tool", name] => policy::tools(Path::new(directory), name),
         ["ci", "classify", base, head] => policy::classify(base, head),
         ["ci", "commits", base, head] => policy::commits(base, head),
+        ["ci", "system-limits", "--user-bus", bus, "--output", directory] =>
+            ci_system::service_limits(Path::new(bus), Path::new(directory)),
+        ["ci", "system-limits", "--github-hosted", "--output", directory] =>
+            ci_system::hosted_service_limits(Path::new(directory)),
         ["release", "core", directory, target] => release::core(Path::new(directory), target),
         ["release", "catalog", directory] => release::catalog(Path::new(directory)),
         ["release", "checksums", directory] => release::checksums(Path::new(directory)),

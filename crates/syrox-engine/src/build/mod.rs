@@ -186,6 +186,16 @@ pub enum BuildError {
     InvalidRequest,
     #[error(transparent)]
     Budget(#[from] crate::system::budget::BudgetError),
+    #[error("System component {0} must declare a positive source limit")]
+    InvalidSystemSourceLimit(crate::plan::PlanPackageId),
+    #[error(
+        "System component {package} requests {requested} source bytes, above its System source limit of {maximum} bytes"
+    )]
+    SystemSourceBudget {
+        package: crate::plan::PlanPackageId,
+        requested: u64,
+        maximum: u64,
+    },
     #[error("build inputs or instruction program do not match the selected Plan")]
     UnsupportedInputs,
     #[error("build source is absent or exceeds the selected resource limit")]
