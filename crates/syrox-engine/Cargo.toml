@@ -20,20 +20,20 @@ xz2 = "=0.1.7"
 toml = { version = "=1.1.6", default-features = false, features = ["std", "parse", "display", "serde"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-aws-lc-rs = { version = "=1.18.1", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys"] }
 tempfile = "=3.27.0"
 libc = "=1.0.0-alpha.5"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-root-certs = "=1.0.12"
 tokio = { version = "1", features = ["rt", "time", "process", "io-util", "net"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
-roxmltree = "=0.21.2"
-zeroize = "=1.9.0"
+roxmltree = "=0.21.3"
+zeroize = "=1.9.2"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-rcgen = { version = "=0.14.11", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
