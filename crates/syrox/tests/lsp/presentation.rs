@@ -206,18 +206,27 @@ fn incomplete_bodies_keep_local_hints_and_opaque_fields_are_not_suggested() {
 }
 
 #[test]
-fn descriptions_appear_in_hover_and_completion_documentation() {
+fn doc_comments_appear_in_hover_and_completion_documentation() {
     let temp = tempfile::tempdir().unwrap();
-    let declarations = r#"#[description("A TCP port.")]
+    let declarations = r"/// A TCP port.
+///
+/// Accepts `1 ..= 65535`.
 value Port(int);
 struct Settings {
-    #[description("Port the server binds.")]
+    /// Port the server binds.
     listen: Port;
     other: Port = 2;
 }
-#[description("Reads the bound port.")]
+// Maintenance note.
+/// Reads the bound port.
+///
+/// # Examples
+///
+/// ```srx
+/// let port = bound(settings);
+/// ```
 fn bound(settings: Settings) -> Port { settings.listen }
-"#;
+";
     let text = format!("{declarations}fn call(settings: Settings) -> Port {{ bound(settings) }}\n");
     let path = temp.path().join("main.srx");
     std::fs::write(&path, &text).unwrap();
@@ -235,16 +244,27 @@ fn bound(settings: Settings) -> Port { settings.listen }
             .unwrap_or_else(|| panic!("{response}"))
             .to_owned()
     };
-    // A use site shows the description of the declaration it refers to.
+    // A use site shows the documentation of the declaration it refers to, as
+    // Markdown after the signature; the plain comment above it stays out.
     let call = hover(text.find("bound(settings) }").unwrap());
-    assert!(call.contains("Reads the bound port."), "{call}");
+    assert!(call.starts_with("```srx\nbound: "), "{call}");
+    assert!(
+        call.ends_with(
+            "Reads the bound port.\n\n# Examples\n\n```srx\nlet port = bound(settings);\n```"
+        ),
+        "{call}"
+    );
+    assert!(!call.contains("Maintenance note"), "{call}");
     let field = hover(text.find("settings.listen").unwrap() + "settings.".len());
     assert!(
         field.contains("Port the server binds."),
         "{field}"
     );
     let ty = hover(text.rfind("-> Port").unwrap() + "-> ".len());
-    assert!(ty.contains("A TCP port."), "{ty}");
+    assert!(
+        ty.contains("A TCP port.\n\nAccepts `1 ..= 65535`."),
+        "{ty}"
+    );
 
     let mut complete = |version: i32, body: &str, needle: &str| {
         let text = format!("{declarations}{body}");
@@ -276,9 +296,9 @@ fn bound(settings: Settings) -> Port { settings.listen }
     );
     assert_eq!(
         item(&fields, "listen")["documentation"],
-        "Port the server binds."
+        json!({"kind": "markdown", "value": "Port the server binds."})
     );
-    // An undescribed field has no documentation entry at all.
+    // An undocumented field has no documentation entry at all.
     assert!(
         item(&fields, "other")
             .get("documentation")
@@ -289,9 +309,10 @@ fn bound(settings: Settings) -> Port { settings.listen }
         "fn call(settings: Settings) -> Port { bou }\n",
         " bou",
     );
+    // Completion carries the summary only, not the sections.
     assert_eq!(
         item(&names, "bound")["documentation"],
-        "Reads the bound port."
+        json!({"kind": "markdown", "value": "Reads the bound port."})
     );
     client.stop();
 }

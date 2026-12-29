@@ -75,18 +75,9 @@ pub(crate) enum Command {
     VerifySources {
         path: PathBuf,
     },
-    /// Validate version entries, source declarations, typed contracts and descriptions.
+    /// Validate version entries, source declarations and typed contracts.
     Check {
         path: PathBuf,
-    },
-    /// List what the catalog exports with each description, without building.
-    Describe {
-        path: PathBuf,
-        /// Show only this export.
-        name: Option<String>,
-        /// Emit the exports as a JSON array.
-        #[arg(long)]
-        json: bool,
     },
     /// Generate or verify pins for every registered version, variant and ABI.
     Lock {

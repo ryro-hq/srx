@@ -113,7 +113,7 @@ impl SemanticAnalysis {
         }))
     }
 
-    /// Description and comments of the declaration or field named at
+    /// Documentation comment of the declaration or field named at
     /// `declaration`; empty when it has none.
     pub fn documentation_of(
         &self,
@@ -250,7 +250,6 @@ impl SemanticAnalysis {
         index: &mut SymbolIndex,
         cancel: &AnalysisCancellation,
     ) -> Result<(), AnalysisCancelled> {
-        let descriptions = self.descriptions(cancel)?;
         for item in self.items() {
             cancel.check()?;
             if let Some(member) = self.resolved.published_member(item.id()) {
@@ -264,7 +263,7 @@ impl SemanticAnalysis {
                             .unwrap_or_default(),
                         origin.span(),
                         self.output_type(item.id()).cloned(),
-                        self.documentation(&descriptions, origin.span()),
+                        self.documentation_before(origin.span()),
                     );
                 }
                 continue;
@@ -289,7 +288,7 @@ impl SemanticAnalysis {
                 self.function_type(item.id())
                     .or_else(|| self.output_type(item.id()))
                     .cloned(),
-                self.documentation(&descriptions, item.span()),
+                self.documentation_before(item.span()),
             );
         }
         for local in self.locals() {
@@ -319,7 +318,7 @@ impl SemanticAnalysis {
                     field.declaration,
                     SemanticSymbolKind::Field,
                     Some(field.ty.clone()),
-                    self.documentation(&descriptions, field.declaration),
+                    self.documentation_before(field.declaration),
                 );
             }
             for (name, span, payload) in &shape.variants {
@@ -491,89 +490,12 @@ impl SemanticAnalysis {
         )
     }
 
-    /// `#[description("...")]` texts by the name they describe: a declaration
-    /// name or a struct field name.
-    fn descriptions(
-        &self,
-        cancel: &AnalysisCancellation,
-    ) -> Result<BTreeMap<Span, &str>, AnalysisCancelled> {
-        let mut descriptions = BTreeMap::new();
-        for file in self.resolved.parsed().iter() {
-            let mut pending: Vec<_> = file.program().items.iter().collect();
-            while let Some(item) = pending.pop() {
-                cancel.check()?;
-                let name = match &item.kind {
-                    ItemKind::Module(module) => {
-                        pending.extend(&module.items);
-                        continue;
-                    }
-                    ItemKind::Struct(declaration) => {
-                        for field in &declaration.fields {
-                            if let Some(description) = &field.description {
-                                descriptions.insert(field.name.span, description.text.as_str());
-                            }
-                        }
-                        &declaration.name
-                    }
-                    ItemKind::TypeAlias(declaration) => &declaration.name,
-                    ItemKind::Enum(declaration) => &declaration.name,
-                    ItemKind::Resource(declaration) | ItemKind::Value(declaration) => {
-                        &declaration.name
-                    }
-                    ItemKind::Function(declaration) => &declaration.name,
-                    ItemKind::Binding(declaration) => &declaration.name,
-                    ItemKind::Use(_)
-                    | ItemKind::Inputs(_)
-                    | ItemKind::Outputs(_)
-                    | ItemKind::Publication(_) => continue,
-                };
-                if let Some(description) = &item.description {
-                    descriptions.insert(name.span, description.text.as_str());
-                }
-            }
-        }
-        Ok(descriptions)
-    }
-
-    /// The description of a declaration, then the comment lines above it.
-    fn documentation(&self, descriptions: &BTreeMap<Span, &str>, declaration: Span) -> String {
-        let comments = self.documentation_before(declaration);
-        match descriptions.get(&declaration) {
-            Some(description) if comments.is_empty() => (*description).to_owned(),
-            Some(description) => format!("{description}\n\n{comments}"),
-            None => comments,
-        }
-    }
-
+    /// The `///` block above a declaration; a plain `//` comment is not documentation.
     fn documentation_before(&self, span: Span) -> String {
-        let Some(source) = self.sources.get(span.source_id()) else {
-            return String::new();
-        };
-        let before = &source.text()[..span.start() as usize];
-        let Some(line) = before.rfind('\n') else {
-            return String::new();
-        };
-        let mut lines = Vec::new();
-        for line in before[..line].lines().rev().take(32) {
-            // Comments above an attribute still document the declaration.
-            if lines.is_empty() && line.trim().starts_with("#[") {
-                continue;
-            }
-            let Some(comment) = line.trim().strip_prefix("//") else {
-                break;
-            };
-            lines.push(
-                comment
-                    .strip_prefix('/')
-                    .unwrap_or(comment)
-                    .trim()
-                    .chars()
-                    .take(256)
-                    .collect::<String>(),
-            );
-        }
-        lines.reverse();
-        lines.join("\n")
+        self.sources
+            .get(span.source_id())
+            .map(|source| crate::doc::before(source.text(), span.start() as usize))
+            .unwrap_or_default()
     }
 }
 

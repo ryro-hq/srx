@@ -174,40 +174,45 @@ outputs {
 }
 ```
 
-## Descriptions
+## Documentation comments
 
-`#[description("...")]` attaches one line of plain text to a declaration or a
-struct field. Write it before a `let`, `fn`, `struct`, `enum`, `type`, `value`
-or `resource` declaration, with or without `pub`, or before a field. It is
-metadata: it is never evaluated and is not part of any value, so it cannot
-change a recipe.
+`///` directly above a declaration or a struct field documents it. `//!` at the
+top of a file documents the module. Both are ordinary comments to the parser and
+to `srx fmt`, so they never change a value or a recipe.
 
-The language server shows the description when you hover a declaration, a field
-or any use of one, and as the documentation of a completion item. Comment lines
-directly above the declaration follow the description.
+A plain `//` comment is a note for maintainers and is never documentation. A
+blank line or a plain comment between a `///` block and its declaration detaches
+the block; `#[key("...")]` and other attribute lines do not.
 
-A description is a literal string on a single line. It cannot be empty, start
-or end with whitespace, contain `${...}` interpolation or exceed 80 characters.
-A declaration or field accepts at most one. `srx project check` reports a
-violation at the attribute. A field can carry both a description and
-`#[key("...")]`, in either order.
+The text is Markdown. Its first paragraph is the summary. Use the fixed section
+headings `# Examples`, `# Errors`, `# Security` and `# Platform` for what they
+name, and write examples in fenced `srx` blocks.
 
-`srx fmt` puts a description on its own line above what it describes and leaves
-`#[key("...")]` beside its field.
+The language server shows the documentation as Markdown when you hover a
+declaration, a field or any use of one, and shows the summary on completion
+items.
 
-<!-- example: descriptions.srx -->
+<!-- example: doc_comments.srx -->
 
 ```srx
-#[description("TCP port a service listens on.")]
+//! Settings of an example web service.
+// A plain comment is a note for maintainers, not documentation.
+/// TCP port a service listens on.
 value Port(int) where 1 ..= 65535;
-#[description("Settings of the example web service.")]
+/// Settings of the example web service; every field has a default.
+///
+/// # Examples
+///
+/// ```srx
+/// let settings: Settings = { port = 8443; };
+/// ```
 struct Settings {
-    #[description("Port the server binds.")]
+    /// Port the server binds.
     port: Port = 8080;
-    #[description("Name shown in the status line.")]
+    /// Name shown in the status line.
     #[key("display-name")] label: ConfigText = "web";
 }
-#[description("Renders the status line of a service.")]
+/// Renders the status line of a service.
 pub fn status(settings: Settings) -> ConfigText {
     "${settings.label}:${settings.port}"
 }

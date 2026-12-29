@@ -248,7 +248,7 @@ impl Server {
                 [signature.span.start() as usize..signature.span.end() as usize];
             let range = range(lines, signature.name.span, self.encoding);
             json!({
-                "contents": { "kind": "plaintext", "value": text },
+                "contents": hover_markdown(text),
                 "range": range,
             })
         }))
@@ -381,12 +381,24 @@ pub(super) fn edit_range(
     }))
 }
 
-/// Attach a declaration's description and comments to a completion item.
+/// Attach the summary of a declaration's documentation to a completion item.
 pub(super) fn documented(mut item: Value, documentation: &str) -> Value {
-    if !documentation.is_empty() {
-        item["documentation"] = json!(documentation);
+    let summary = syrox_lang::doc::summary(documentation);
+    if !summary.is_empty() {
+        item["documentation"] = json!({"kind": "markdown", "value": summary});
     }
     item
+}
+
+/// Hover contents: the signature as code, then notes and documentation as Markdown.
+pub(super) fn hover_markdown(text: &str) -> Value {
+    let (signature, rest) = text.split_once("\n\n").unwrap_or((text, ""));
+    let mut value = format!("```srx\n{signature}\n```");
+    if !rest.is_empty() {
+        value.push_str("\n\n");
+        value.push_str(rest);
+    }
+    json!({"kind": "markdown", "value": value})
 }
 
 pub(super) fn text_edit(range: impl Into<Value>, text: impl Into<Value>) -> Value {

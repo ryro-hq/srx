@@ -54,6 +54,7 @@
 pub mod analysis;
 pub mod checker;
 pub mod diagnostic;
+pub mod doc;
 pub mod evaluator;
 pub mod formatter;
 pub mod line_index;

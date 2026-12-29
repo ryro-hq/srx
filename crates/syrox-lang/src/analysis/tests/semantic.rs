@@ -1495,18 +1495,25 @@ fn callback_body_edits_refresh_global_effect_diagnostics_and_preserve_old_snapsh
 }
 
 #[test]
-fn descriptions_document_declarations_fields_and_their_uses() {
-    let text = r#"// Ports are validated before use.
-#[description("A TCP port.")]
+fn doc_comments_document_declarations_fields_and_their_uses() {
+    let text = r#"//! Module text is not item documentation.
+/// A TCP port.
+///
+/// # Examples
+///
+/// ```srx
+/// let port: Port = 8080;
+/// ```
 value Port(int);
 struct Settings {
-    #[description("Port the server binds.")]
+    /// Port the server binds.
     #[key("listen-port")] listen: Port;
     plain: Port;
 }
-#[description("Reads the bound port.")]
+// A maintenance note above documentation is ignored.
+/// Reads the bound port.
 fn bound(settings: Settings) -> Port { settings.listen }
-// Only a comment.
+// Only a plain comment.
 fn other(settings: Settings) -> Port { bound(settings) }
 "#;
     let mut sources = SourceSet::new();
@@ -1536,7 +1543,7 @@ fn other(settings: Settings) -> Port { bound(settings) }
             .documentation
             .clone()
     };
-    // A use site reports the description of what it refers to.
+    // A use site reports the documentation of what it refers to.
     assert_eq!(
         documentation("bound(settings) }", 0),
         "Reads the bound port."
@@ -1545,16 +1552,14 @@ fn other(settings: Settings) -> Port { bound(settings) }
         documentation("settings.listen", "settings.".len()),
         "Port the server binds."
     );
-    // The description comes first; comments above the attribute follow it.
+    // Markdown is kept as written, including sections and fences.
     assert_eq!(
         documentation("Port(int)", 0),
-        "A TCP port.\n\nPorts are validated before use."
+        "A TCP port.\n\n# Examples\n\n```srx\nlet port: Port = 8080;\n```"
     );
     assert_eq!(documentation("plain: Port", 0), "");
-    assert_eq!(
-        documentation("other(settings", 0),
-        "Only a comment."
-    );
+    // A plain `//` comment is a note for maintainers, never documentation.
+    assert_eq!(documentation("other(settings", 0), "");
 
     let bound = analysis
         .items()
