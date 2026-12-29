@@ -1,0 +1,27 @@
+//! Settings of an example web service.
+// A plain comment is a note for maintainers, not documentation.
+/// TCP port a service listens on.
+value Port(int) where 1 ..= 65535;
+/// Settings of the example web service; every field has a default.
+///
+/// # Examples
+///
+/// ```srx
+/// let settings: Settings = { port = 8443; };
+/// ```
+struct Settings {
+    /// Port the server binds.
+    port: Port = 8080;
+    /// Name shown in the status line.
+    #[key("display-name")] label: ConfigText = "web";
+}
+/// Renders the status line of a service.
+pub fn status(settings: Settings) -> ConfigText {
+    "${settings.label}:${settings.port}"
+}
+let settings: Settings = {
+    port = 3000;
+};
+outputs {
+    result: ConfigText = status(settings);
+}

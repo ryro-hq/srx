@@ -288,7 +288,7 @@ impl Server {
                 } else {
                     "\n\nType information is incomplete or comes from an invalid initializer."
                 });
-                return Some(json!({"contents":{"kind":"plaintext","value":text}}));
+                return Some(json!({"contents":super::features::hover_markdown(&text)}));
             }
             text.push_str(if local.affine {
                 "\n\nAffine value: can be consumed at most once."
@@ -369,7 +369,7 @@ impl Server {
                 }
             }
         }
-        Some(json!({"contents":{"kind":"plaintext","value":text}}))
+        Some(json!({"contents":super::features::hover_markdown(&text)}))
     }
 }
 

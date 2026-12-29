@@ -1,13 +1,13 @@
 use serde_json::{Value, json};
 use syrox_lang::{
-    analysis::SemanticAnalysis, checker::Ty, line_index::LineIndex, resolver::ResolvedItemKind,
-    resolver::ResolvedTarget, source::SourceId, syntax::ParsedFile, syntax::SyntaxKind,
-    syntax::SyntaxTokenKind as Token,
+    analysis::AnalysisCancellation, analysis::SemanticAnalysis, checker::Ty, line_index::LineIndex,
+    resolver::ResolvedItemKind, resolver::ResolvedTarget, source::SourceId, syntax::ParsedFile,
+    syntax::SyntaxKind, syntax::SyntaxTokenKind as Token,
 };
 
 use super::{
     Server,
-    features::{display_type, edit_range, path_label, text_edit},
+    features::{display_type, documented, edit_range, path_label, text_edit},
 };
 
 impl Server {
@@ -51,6 +51,12 @@ impl Server {
             .into_iter()
             .take(256)
             .map(|(name, target)| {
+                let documentation = match target {
+                    ResolvedTarget::Item(id) => analysis
+                        .item_documentation(id, &AnalysisCancellation::default())
+                        .unwrap_or_default(),
+                    _ => "",
+                };
                 let (kind, detail) = match target {
                     ResolvedTarget::Item(id) => {
                         let item = analysis
@@ -94,12 +100,15 @@ impl Server {
                     _ => (9, "module".into()),
                 };
                 let edit = text_edit(range.clone(), name.clone());
-                json!({
-                    "label": name,
-                    "kind": kind,
-                    "detail": detail,
-                    "textEdit": edit,
-                })
+                documented(
+                    json!({
+                        "label": name,
+                        "kind": kind,
+                        "detail": detail,
+                        "textEdit": edit,
+                    }),
+                    documentation,
+                )
             })
             .collect();
         json!({ "isIncomplete": incomplete, "items": items })

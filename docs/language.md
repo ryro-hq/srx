@@ -174,6 +174,56 @@ outputs {
 }
 ```
 
+## Documentation comments
+
+`///` directly above a declaration or a struct field documents it. `//!` at the
+top of a file documents the module. Both are ordinary comments to the parser and
+to `srx fmt`, so they never change a value or a recipe.
+
+A plain `//` comment is a note for maintainers and is never documentation. A
+blank line or a plain comment between a `///` block and its declaration detaches
+the block; `#[key("...")]` and other attribute lines do not.
+
+The text is Markdown. Its first paragraph is the summary. Use the fixed section
+headings `# Examples`, `# Errors`, `# Security` and `# Platform` for what they
+name, and write examples in fenced `srx` blocks.
+
+The language server shows the documentation as Markdown when you hover a
+declaration, a field or any use of one, and shows the summary on completion
+items.
+
+<!-- example: doc_comments.srx -->
+
+```srx
+//! Settings of an example web service.
+// A plain comment is a note for maintainers, not documentation.
+/// TCP port a service listens on.
+value Port(int) where 1 ..= 65535;
+/// Settings of the example web service; every field has a default.
+///
+/// # Examples
+///
+/// ```srx
+/// let settings: Settings = { port = 8443; };
+/// ```
+struct Settings {
+    /// Port the server binds.
+    port: Port = 8080;
+    /// Name shown in the status line.
+    #[key("display-name")] label: ConfigText = "web";
+}
+/// Renders the status line of a service.
+pub fn status(settings: Settings) -> ConfigText {
+    "${settings.label}:${settings.port}"
+}
+let settings: Settings = {
+    port = 3000;
+};
+outputs {
+    result: ConfigText = status(settings);
+}
+```
+
 ## Modules and public interfaces
 
 Use `inputs { pkgs = "path:../srx-pkgs"; }` to consume the locked

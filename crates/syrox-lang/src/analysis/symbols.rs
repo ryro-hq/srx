@@ -113,6 +113,37 @@ impl SemanticAnalysis {
         }))
     }
 
+    /// Documentation comment of the declaration or field named at
+    /// `declaration`; empty when it has none.
+    pub fn documentation_of(
+        &self,
+        declaration: Span,
+        cancel: &AnalysisCancellation,
+    ) -> Result<&str, AnalysisCancelled> {
+        Ok(self
+            .symbol_index(cancel)?
+            .symbols
+            .get(&declaration)
+            .map_or("", |symbol| symbol.documentation.as_str()))
+    }
+
+    /// Documentation of an item. A published member reports its factory's.
+    pub fn item_documentation(
+        &self,
+        item: crate::resolver::ItemId,
+        cancel: &AnalysisCancellation,
+    ) -> Result<&str, AnalysisCancelled> {
+        let index = self.symbol_index(cancel)?;
+        Ok(index
+            .members
+            .get(&item)
+            .or_else(|| {
+                let declaration = self.items().nth(item.index())?.span();
+                index.symbols.get(&declaration)
+            })
+            .map_or("", |symbol| symbol.documentation.as_str()))
+    }
+
     pub fn fields_at(&self, source: SourceId, offset: u32, ty: &Ty) -> Vec<FieldInfo> {
         let Some(shape) = Ty::nominal_head(ty).and_then(|id| self.editor.shapes.get(&id)) else {
             return Vec::new();
@@ -459,31 +490,12 @@ impl SemanticAnalysis {
         )
     }
 
+    /// The `///` block above a declaration; a plain `//` comment is not documentation.
     fn documentation_before(&self, span: Span) -> String {
-        let Some(source) = self.sources.get(span.source_id()) else {
-            return String::new();
-        };
-        let before = &source.text()[..span.start() as usize];
-        let Some(line) = before.rfind('\n') else {
-            return String::new();
-        };
-        let mut lines = Vec::new();
-        for line in before[..line].lines().rev().take(32) {
-            let Some(comment) = line.trim().strip_prefix("//") else {
-                break;
-            };
-            lines.push(
-                comment
-                    .strip_prefix('/')
-                    .unwrap_or(comment)
-                    .trim()
-                    .chars()
-                    .take(256)
-                    .collect::<String>(),
-            );
-        }
-        lines.reverse();
-        lines.join("\n")
+        self.sources
+            .get(span.source_id())
+            .map(|source| crate::doc::before(source.text(), span.start() as usize))
+            .unwrap_or_default()
     }
 }
 
